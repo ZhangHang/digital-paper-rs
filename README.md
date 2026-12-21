@@ -26,6 +26,7 @@ This repository is implemented as a Rust-first project for personal usage.
 ## Repository Layout
 
 - `apps/digital-paper-cli` DPT CLI app
+- `apps/digital-paper-tui` keyboard-first NSH terminal app
 - `crates/digital-paper` model-neutral client library
 
 The core exposes `DigitalPaperClient` and keeps device protocol, authentication, discovery,
@@ -67,6 +68,10 @@ Direct cargo examples:
 
 ```bash
 cargo run -p digital-paper-cli --bin dpt -- list-documents
+
+# NSH terminal client
+nsh check apps/digital-paper-tui
+nsh run apps/digital-paper-tui --target tui
 ```
 
 ## Configuration

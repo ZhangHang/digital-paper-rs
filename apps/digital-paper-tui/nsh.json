@@ -1,0 +1,11 @@
+{
+  "name": "Digital Paper TUI",
+  "id": "com.digitalpaper.tui",
+  "version": "1.0.0",
+  "build": 1,
+  "dependencies": {
+    "digital-paper-tui-native": {
+      "path": "ext/digital-paper-tui-native"
+    }
+  }
+}

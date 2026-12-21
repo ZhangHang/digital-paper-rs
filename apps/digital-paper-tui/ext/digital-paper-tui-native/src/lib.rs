@@ -7,7 +7,7 @@ use digital_paper::{
 use nsh_core::prelude::*;
 use serde_json::Value;
 
-#[native_module("digital-paper-native")]
+#[native_module("digital-paper-tui-native")]
 fn native(registry: &mut Registry) {
     registry.module::<Dpt>();
 }
