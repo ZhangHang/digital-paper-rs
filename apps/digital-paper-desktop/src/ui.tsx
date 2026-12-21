@@ -5,7 +5,7 @@ export function AppButton(props: ButtonProps) {
   return (
     <Button
       {...props}
-      class={`rounded-md px-3 py-2 text-sm text-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring active:opacity-80 ${props.class ?? ""}`}
+      class={`h-8 rounded-md px-3 text-xs hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring active:opacity-80 ${props.class ?? ""}`}
     />
   );
 }
@@ -14,7 +14,7 @@ export function AppInput(props: InputProps) {
   return (
     <Input
       {...props}
-      class={`h-9 rounded-md border border-input bg-background px-3 text-sm text-foreground focus-visible:ring-2 focus-visible:ring-ring ${props.class ?? ""}`}
+      class={`h-8 rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus-visible:ring-2 focus-visible:ring-ring ${props.class ?? ""}`}
     />
   );
 }
