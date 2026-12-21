@@ -2,11 +2,7 @@
 
 Rust workspace for managing Sony Digital Paper devices.
 
-This repo ships three applications:
-
-- `digital-paper-cli` (CLI)
-- `digital-paper-tui` (terminal UI)
-- `digital-paper-gpui` (desktop app)
+This repo ships a model-neutral DPT core and command-line tool.
 
 It is inspired by:
 
@@ -18,31 +14,46 @@ This repository is implemented as a Rust-first project for personal usage.
 ## Features
 
 - Device connect/pair flows
-- File browser and transfer (upload/download/delete/rename/move/copy)
-- Sync and utility commands in CLI
-- Mouse-capable TUI (Ghostty/iTerm-compatible)
-- Desktop app for daily document management
+- File transfer and document management
+- Sync, Wi-Fi, configuration, screenshot, and firmware commands
 
 ## Project Scope
 
-- Primary target: macOS
+- Primary target: model-neutral DPT command-line management
 - Main reliable path: Wi-Fi
-- USB transport is supported, but can still fail on some macOS/network setups
 - This is personal software and intentionally pragmatic
 
 ## Repository Layout
 
-- `apps/digital-paper-cli` CLI app
-- `apps/digital-paper-tui` terminal UI app
-- `apps/digital-paper-gpui` desktop app
-- `crates/digital-paper` unified core library (types + provider + transport implementation)
+- `apps/digital-paper-cli` DPT CLI app
+- `crates/digital-paper` model-neutral client library
+
+The core exposes `DigitalPaperClient` and keeps device protocol, authentication, discovery,
+document operations, configuration, and synchronization behind that boundary. The CLI owns
+argument parsing, local file output, and terminal presentation. Future companion apps can use
+the core without depending on CLI behavior.
+
+## Portability
+
+The core uses RustCrypto for RSA and AES-CBC, and rustls for HTTPS. OpenSSL and native TLS are
+not required. LAN interface probing is enabled by the default `lan-discovery` feature and can be
+disabled for mobile or embedded consumers with `--no-default-features`.
+
+```bash
+cargo check -p digital-paper --no-default-features
+cargo check -p digital-paper --no-default-features --target aarch64-unknown-linux-ohos
+cargo check -p digital-paper --no-default-features --target aarch64-apple-ios
+```
+
+HarmonyOS and Apple clients should provide platform-native MDNS discovery and call the core with
+the resolved endpoint. HarmonyOS can expose the core through Node-API, while Apple clients can
+package Rust static libraries in an XCFramework.
 
 ## Quick Start
 
 Requirements:
 
 - Rust toolchain (stable)
-- macOS
 
 Run:
 
@@ -50,34 +61,17 @@ Run:
 make check
 make build
 make run-cli ARGS="discover"
-make run-tui
-make run-gui
 ```
 
 Direct cargo examples:
 
 ```bash
-cargo run -p digital-paper-cli -- discover
-cargo run -p digital-paper-tui
-cargo run -p digital-paper-gpui
+cargo run -p digital-paper-cli --bin dpt -- list-documents
 ```
 
 ## Configuration
 
-- `DPT_DEFAULT_ADDR`: default target address used by TUI/GPUI add-device flows (defaults to `digitalpaper.local`)
-- `DPT_CONFIG_DIR`: shared credentials/state directory for CLI/TUI/GUI (`deviceid.dat`, `privatekey.dat`, pending pairing, known devices)
-
-Bundle app:
-
-```bash
-make bundle
-```
-
-Output:
-
-```text
-target/release/bundle/osx/Digital Paper.app
-```
+- `DPT_CONFIG_DIR`: credentials and discovery state directory (`deviceid.dat`, `privatekey.dat`, pending pairing, known devices)
 
 ## Contributing
 

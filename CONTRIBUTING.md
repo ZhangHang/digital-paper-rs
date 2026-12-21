@@ -32,8 +32,8 @@ make test
 
 ## Project Notes
 
-- Primary support target is macOS.
-- Keep CLI, TUI, and GUI behaviors aligned where possible.
+- Keep the core and `dpt` CLI model-neutral.
+- Use the connected RP1 for read-only acceptance before device writes.
 - Prefer configuration/constants over hardcoded values.
 
 ## Code Style
