@@ -1,0 +1,17 @@
+{
+  "name": "Digital Paper",
+  "id": "com.digitalpaper.desktop",
+  "version": "1.0.0",
+  "build": 1,
+  "fileTypes": [
+    {
+      "name": "Digital Paper documents",
+      "extensions": ["pdf", "doc", "docx", "txt"]
+    }
+  ],
+  "dependencies": {
+    "digital-paper-native": {
+      "path": "ext/digital-paper-native"
+    }
+  }
+}

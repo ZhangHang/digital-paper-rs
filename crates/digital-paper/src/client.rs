@@ -17,7 +17,7 @@ use rsa::signature::{RandomizedSigner, SignatureEncoding};
 use rsa::{
     pkcs1::{DecodeRsaPrivateKey, EncodeRsaPrivateKey, EncodeRsaPublicKey},
     pkcs1v15::SigningKey,
-    PrivateKey, PublicKey,
+    RsaPrivateKey, RsaPublicKey,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -1665,14 +1665,14 @@ impl DigitalPaperClient {
             )));
         }
 
-        let mut rng = SysRng;
-        let rsa = PrivateKey::new(&mut rng, 2048)
+        let mut rng = UnwrapErr(SysRng);
+        let rsa = RsaPrivateKey::new(&mut rng, 2048)
             .map_err(|e| RustProviderError::Internal(format!("rsa generate failed: {e}")))?;
         let private_key = rsa
             .to_pkcs1_pem(rsa::pkcs8::LineEnding::LF)
             .map_err(|e| RustProviderError::Internal(format!("pem encode failed: {e}")))?
             .to_string();
-        let public_key = PublicKey::from(&rsa)
+        let public_key = RsaPublicKey::from(&rsa)
             .to_pkcs1_pem(rsa::pkcs8::LineEnding::LF)
             .map_err(|e| RustProviderError::Internal(format!("pub pem encode failed: {e}")))?;
         let client_id = Uuid::new_v4().to_string();
@@ -2799,7 +2799,7 @@ fn sign_nonce_rsa_sha256_base64(
     private_key_pem: &str,
     nonce: &str,
 ) -> std::result::Result<String, RustProviderError> {
-    let key = PrivateKey::from_pkcs1_pem(private_key_pem)
+    let key = RsaPrivateKey::from_pkcs1_pem(private_key_pem)
         .map_err(|e| RustProviderError::Internal(format!("private key parse failed: {e}")))?;
     let signer = SigningKey::<rsa::sha2::Sha256>::new(key);
     let mut rng = UnwrapErr(SysRng);

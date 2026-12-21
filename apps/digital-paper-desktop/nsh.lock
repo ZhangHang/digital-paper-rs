@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "digital-paper-native",
+      "version": "0.1.0",
+      "path": "ext/digital-paper-native",
+      "module": "digital-paper-native"
+    }
+  ]
+}
