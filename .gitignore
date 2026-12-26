@@ -1,5 +1,3 @@
-.build
-.swiftpm
 .DS_Store
 .codex
 .idea
@@ -29,11 +27,7 @@ scripts/*.py
 __pycache__
 *.log
 *.sync
-DerivedData
 dist
-dist-web
-node_modules
-src-tauri/target
 target
 resources/python-runtime/.venv
 resources/python-runtime/.cache

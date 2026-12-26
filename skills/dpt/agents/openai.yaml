@@ -1,0 +1,4 @@
+interface:
+  display_name: "Digital Paper CLI"
+  short_description: "Manage Digital Paper readers with dpt"
+  default_prompt: "Use $dpt to inspect my Digital Paper library and verify a PDF transfer."
