@@ -2,14 +2,7 @@
 
 Rust workspace for managing Sony Digital Paper devices.
 
-This repo ships a model-neutral DPT core and command-line tool.
-
-It is inspired by:
-
-- [HappyZ/dpt-tools](https://github.com/HappyZ/dpt-tools)
-- [janten/dpt-rp1-py](https://github.com/janten/dpt-rp1-py)
-
-This repository is implemented as a Rust-first project for personal usage.
+This repo ships a model-neutral DPT core and the `dpt` command-line tool, inspired by [janten/dpt-rp1-py](https://github.com/janten/dpt-rp1-py).
 
 ## Features
 
@@ -19,15 +12,15 @@ This repository is implemented as a Rust-first project for personal usage.
 
 ## Project Scope
 
-- Primary target: model-neutral DPT command-line management
-- Main reliable path: Wi-Fi
+- Model-neutral DPT command-line management
+- Wi-Fi and USB Ethernet connections
 - This is personal software and intentionally pragmatic
 
 ## Repository Layout
 
 - `apps/digital-paper-cli` DPT CLI app
-- `apps/digital-paper-tui` keyboard-first NSH terminal app
 - `crates/digital-paper` model-neutral client library
+- [`skills/dpt`](skills/dpt/SKILL.md) Codex skill for operating the CLI
 
 The core exposes `DigitalPaperClient` and keeps device protocol, authentication, discovery,
 document operations, configuration, and synchronization behind that boundary. The CLI owns
@@ -61,17 +54,14 @@ Run:
 ```bash
 make check
 make build
-make run-cli ARGS="discover"
+make run-cli ARGS="list-documents"
 ```
 
 Direct cargo examples:
 
 ```bash
-cargo run -p digital-paper-cli --bin dpt -- list-documents
-
-# NSH terminal client
-nsh check apps/digital-paper-tui
-nsh run apps/digital-paper-tui --target tui
+cargo run --locked -p digital-paper-cli --bin dpt -- --help
+cargo run --locked -p digital-paper-cli --bin dpt -- --addr digitalpaper.local list-documents
 ```
 
 ## Configuration

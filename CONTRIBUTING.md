@@ -27,7 +27,6 @@ make test
 4. Open a PR with:
 - clear summary
 - rationale
-- screenshots for UI changes
 - test notes
 
 ## Project Notes
