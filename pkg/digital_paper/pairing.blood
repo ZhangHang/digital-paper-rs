@@ -1,0 +1,167 @@
+namespace paper
+
+// Keep the Rust client's persisted field names and byte arrays.
+@derive(std.Json)
+pub struct Pending {
+    addr: str, n1: Vec<u8>, n2: Vec<u8>, auth_key: Vec<u8>, key_wrap_key: Vec<u8>,
+    yb: Vec<u8>, ya: Vec<u8>, e_hash: Vec<u8>, m3hmac: Vec<u8>
+}
+
+priv fn join(parts: Vec<Vec<u8>>) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    for part in parts { bytes.append_copy(part) }
+    bytes
+}
+
+priv fn random(n: u64) -> Vec<u8> needs { std.sys.Random } fails { Error } {
+    std.sys.Random.bytes(n) catch { _ => fail problem("system random unavailable") }
+}
+
+priv fn mac(key: [u8], data: [u8]) -> Vec<u8> needs { native.C } fails { Error } {
+    let result = Vec.filled<u8>(32, 0)
+    if native.C.mac(key, data, mut result) != 1 { fail problem("HMAC failed") }
+    result
+}
+
+priv fn verify(actual: [u8], expected: [u8]) needs { native.C } fails { Error } {
+    if native.C.equal(actual, expected) != 1 { fail problem("pairing verification failed") }
+}
+
+priv fn wrap(p: Pending, data: Vec<u8>) -> Vec<u8> needs { native.C, std.sys.Random } fails { Error } {
+    let iv = random(16)?
+    let plaintext = data.clone()
+    plaintext.append_copy(mac(p.auth_key, data)?.slice(0, 8))
+    let output = Vec.filled<u8>(plaintext.len() + 16, 0)
+    let n = native.C.aes(1, p.key_wrap_key, iv, plaintext, mut output)
+    if n <= 0 { fail problem("pairing encryption failed") }
+    let result = output.slice(0, n.to_u64())
+    result.append_copy(iv)
+    result
+}
+
+priv fn unwrap(p: Pending, data: Vec<u8>) -> Vec<u8> needs { native.C } fails { Error } {
+    if data.len() < 32 || data.len() % 16 != 0 { fail problem("invalid encrypted pairing data") }
+    let end = data.len() - 16
+    let out = Vec.filled<u8>(data.len(), 0)
+    let n = native.C.aes(0, p.key_wrap_key, data[end..], data[0..end], mut out)
+    if n < 8 { fail problem("pairing verification failed") }
+    let pos = n.to_u64() - 8
+    let plain = out.slice(0, pos)
+    let tag = mac(p.auth_key, plain)?
+    verify(out[pos..n.to_u64()], tag[0..8])?
+    plain
+}
+
+priv fn keypair() -> (str, str) needs { native.C } fails { Error } {
+    let secret = Vec.filled<u8>(4096, 0)
+    let public_key = Vec.filled<u8>(1024, 0)
+    let n = 0u64
+    let m = 0u64
+    if native.C.keypair(mut secret, mut public_key, mut n, mut m) != 1 { fail problem("key generation failed") }
+    try {
+        (std.text.from_utf8_slice(secret[0..n])?, std.text.from_utf8_slice(public_key[0..m])?)
+    } catch { _ => fail problem("invalid PEM") }
+}
+
+priv fn cleanup_pair(addr: str) needs { Http } {
+    // The reader may already have closed the registration connection.
+    if (try Http.send("PUT", "http://$addr:8080/register/cleanup", "", "", "", 30000)) is .Err(_) { return }
+}
+
+priv fn registration(addr: str, suffix: str, body: str) -> std.json.Value needs { Http, std.sys.Clock } fails { Error } {
+    std.sys.Clock.sleep(std.time.millis(1000))
+    let r = Http.send("POST", "http://$addr:8080/register$suffix", "", body, "", 30000)?
+    ensure(r.status)?
+    if suffix == "" { return .Null }
+    parse(r.body)?
+}
+
+priv fn begin(addr: str) -> Pending needs { Http, native.C, std.sys.Clock, std.sys.Random } fails { Error } {
+    cleanup_pair(addr)
+    let m1 = registration(addr, "/pin", "")?
+    std.sys.Clock.sleep(std.time.millis(1000))
+    let n1 = decode(required(m1, "a")?)?
+    let device_mac = decode(required(m1, "b")?)?
+    // The reader signs Java BigInteger bytes, including the leading sign byte.
+    let yb = decode(required(m1, "c")?)?
+    let n2 = random(16)?
+    let pubkey = Vec.filled<u8>(256, 0)
+    let shared = Vec.filled<u8>(256, 0)
+    if native.C.group14(yb, mut pubkey, mut shared) != 1 { fail problem("key exchange failed") }
+    let ya: Vec<u8> = [0]
+    ya.append_copy(pubkey)
+    let salt = join([n1.clone(), device_mac.clone(), n2.clone()])
+    let derived = Vec.filled<u8>(48, 0)
+    if native.C.derive(shared, salt, 10000, mut derived) != 1 { fail problem("key derivation failed") }
+    let auth = derived.slice(0, 32)
+    let message = join([n1.clone(), n2.clone(), device_mac.clone(), ya.clone()])
+    let tag = mac(auth, join([n1.clone(), device_mac.clone(), yb.clone(), message.clone()]))?
+    let body = "{\"a\":\"${base64(n1)}\",\"b\":\"${base64(n2)}\",\"c\":\"${base64(device_mac)}\",\"d\":\"${base64(ya)}\",\"e\":\"${base64(tag)}\"}"
+    let m3 = registration(addr, "/hash", body)?
+    verify(decode(required(m3, "a")?)?, n2)?
+    let hash = decode(required(m3, "b")?)?
+    let mac3 = decode(required(m3, "e")?)?
+    verify(mac3, mac(auth, join([message, tag, n2.clone(), hash.clone()]))?)?
+    Pending { addr: addr.clone(), n1, n2, auth_key: auth, key_wrap_key: derived.slice(32, 48), yb, ya, e_hash: hash, m3hmac: mac3 }
+}
+
+pub fn begin_pair(addr: str) -> Pending needs { Http, native.C, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env } fails { Error } {
+    if !valid_host(addr) { fail problem("invalid reader address") }
+    for attempt in 0..5 {
+        let pending = begin(addr) catch {
+            e => {
+                if attempt == 4 || (e.status >= 0 && e.status != 503) { fail e }
+                std.sys.Clock.sleep(std.time.millis(2000))
+                continue
+            }
+        }
+        mkdir(config_dir())?
+        write("${config_dir()}/pending_pairing.json", std.json.encode(pending))?
+        return pending
+    }
+    fail problem("pairing failed")
+}
+
+pub fn resume_pair() -> Pending needs { std.sys.Fs, std.sys.Env } fails { Error } {
+    let text = read_text("${config_dir()}/pending_pairing.json")?
+    std.json.decode<Pending>(text) catch { _ => fail problem("invalid pending pairing") }
+}
+
+pub fn finish_pair(p: Pending, pin: str) -> Client needs { Http, native.C, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env } fails { Error } {
+    if pin.len() != 8 { fail problem("invalid pairing pin") }
+    for ch in pin.chars() {
+        if ch < 48 || ch > 57 { fail problem("invalid pairing pin") }
+    }
+    if !valid_host(p.addr) || p.auth_key.len() != 32 || p.key_wrap_key.len() != 16 { fail problem("invalid pending pairing") }
+    let psk = mac(p.auth_key, pin)?
+    let rs = random(16)?
+    let hash = mac(p.auth_key, join([rs.clone(), psk.clone(), p.yb.clone(), p.ya.clone()]))?
+    let encrypted = wrap(p, rs)?
+    let message = join([p.n1.clone(), hash.clone(), encrypted.clone()])
+    let mac4 = mac(p.auth_key, join([p.n2.clone(), p.e_hash.clone(), p.m3hmac.clone(), message.clone()]))?
+    let body = "{\"a\":\"${base64(p.n1)}\",\"b\":\"${base64(hash)}\",\"d\":\"${base64(encrypted)}\",\"e\":\"${base64(mac4)}\"}"
+    let m5 = registration(p.addr, "/ca", body)?
+    verify(decode(required(m5, "a")?)?, p.n2)?
+    let wrapped = decode(required(m5, "d")?)?
+    let mac5 = decode(required(m5, "e")?)?
+    verify(mac5, mac(p.auth_key, join([message, mac4, p.n2.clone(), wrapped.clone()]))?)?
+    let cert = unwrap(p, wrapped)?
+    if cert.len() <= 16 { fail problem("missing reader certificate") }
+    verify(p.e_hash, mac(p.auth_key, join([cert.slice(0, 16), psk, p.yb.clone(), p.ya.clone()]))?)?
+    let keys = keypair()?
+    let id = (std.Uuid.v4() catch { _ => fail problem("failed to generate client id") }).text()
+    let payload = wrap(p, std.bytes.of_str("$id${keys.1}"))?
+    let mac6 = mac(p.auth_key, join([p.n2.clone(), wrapped, mac5, p.n1.clone(), payload.clone()]))?
+    let final = "{\"a\":\"${base64(p.n1)}\",\"d\":\"${base64(payload)}\",\"e\":\"${base64(mac6)}\"}"
+    let _ = registration(p.addr, "", final)?
+    cleanup_pair(p.addr)
+    let client = connect(p.addr, .Some(Credentials { id: id.clone(), pem: keys.0.clone() }))?
+    let dir = config_dir()
+    write("$dir/privatekey.dat", keys.0)?
+    write("$dir/deviceid.dat", id)?
+    std.sys.Fs.remove("$dir/pending_pairing.json") catch {
+        std.sys.IoError { kind: .NotFound, .. } => return client,
+        _ => fail problem("paired but cannot clear pending pairing file"),
+    }
+    client
+}

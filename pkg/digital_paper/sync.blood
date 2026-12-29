@@ -1,0 +1,182 @@
+namespace paper
+
+@derive(std.Json)
+struct Stamp {
+    local_mtime_secs: Option<u64>
+    remote_modified_at: Option<str>
+}
+
+@derive(std.Json)
+struct Checkpoint { files: Map<str, Stamp> }
+
+struct Inventory {
+    local: Map<str, u64>
+    remote: Map<str, Option<str>>
+}
+
+@derive(std.Json)
+pub struct Plan {
+    pub conflicts: Vec<str> = []
+    pub deleteLocal: Vec<str> = []
+    pub deleteRemote: Vec<str> = []
+    pub download: Vec<str> = []
+    pub dryRun: bool = false
+    pub upload: Vec<str> = []
+}
+
+priv fn local_path(local: str, root: str, path: str) -> str fails { Error } {
+    let prefix = "$root/"
+    if !path.starts_with(prefix) { fail problem("path outside sync root: $path") }
+    let rel = path[prefix.len()..].clone()
+    for segment in rel.split("/") {
+        if segment == "" || segment == "." || segment == ".." || segment.contains("\\") || segment.contains("\0") {
+            fail problem("invalid sync path: $path")
+        }
+    }
+    std.path.join(local, rel)
+}
+
+priv fn local_files(local: str, remote: str, mut out: Map<str, u64>) needs { std.sys.Fs } fails { Error } {
+    let entries = std.sys.Fs.list(local) catch { _ => fail problem("cannot inventory $local") }
+    for item in entries {
+        let path = std.path.join(local, item.name)
+        let dst = "$remote/${item.name}"
+        let stat = std.sys.Fs.lstat(path) catch { _ => fail problem("cannot inspect $path") }
+        match stat.kind {
+            .Dir => local_files(path, dst, mut out)?,
+            .Symlink => fail problem("refusing to sync a symbolic link: $path"),
+            .File => {
+                if std.text.ascii_lower_str(item.name).ends_with(".pdf") {
+                    out.insert(dst, (std.num.max(0i64, stat.modified.ns) / 1000000000).to_u64())
+                }
+            },
+            .Other => {},
+        }
+    }
+}
+
+priv fn inventory(mut c: Client, local: str, root: str) -> Inventory needs { Http, native.C, std.sys.Clock, std.sys.Fs } fails { Error } {
+    let disk = Map.new<str, u64>()
+    local_files(local, root, mut disk)?
+    let remote = Map.new<str, Option<str>>()
+    let response = c.json("GET", "/documents2?entry_type=all&fields=entry_path,entry_type,modified_date,file_size")?
+    let list = items(response, "entry_list")?
+    if count(response, std.u64.MAX)? != list.len() { fail problem("incomplete reader inventory; sync aborted") }
+    for raw in list {
+        let item = entry(raw)?
+        if item.entryType == "unknown" { fail problem("unrecognized entry in sync inventory") }
+        if item.entryType == "document" && item.path.starts_with("$root/") {
+            let _ = local_path(local, root, item.path)?
+            if !std.text.ascii_lower_str(item.path).ends_with(".pdf") { continue }
+            if remote.contains(item.path) { fail problem("duplicate path in sync inventory") }
+            remote.insert(item.path.clone(), item.modifiedAt.clone())
+        }
+    }
+    Inventory { local: disk, remote }
+}
+
+priv fn snapshot(now: Inventory) -> Checkpoint {
+    let files = Map.new<str, Stamp>()
+    for path in now.local.keys_view() {
+        files.insert(path.clone(), Stamp { local_mtime_secs: now.local.lookup(path), remote_modified_at: now.remote.get(path) ?? .None })
+    }
+    for path in now.remote.keys_view() {
+        if !files.contains(path) {
+            files.insert(path.clone(), Stamp { local_mtime_secs: .None, remote_modified_at: now.remote.get(path) ?? .None })
+        }
+    }
+    Checkpoint { files }
+}
+
+priv fn checkpoint(path: str) -> Checkpoint needs { std.sys.Fs } fails { Error } {
+    let exists = std.sys.Fs.exists(path) catch { _ => fail problem("cannot inspect $path") }
+    if !exists { return Checkpoint { files: Map.new() } }
+    std.json.decode<Checkpoint>(read_text(path)?) catch { _ => fail problem("invalid sync checkpoint") }
+}
+
+priv fn decide(prev: Checkpoint, now: Inventory) -> Plan {
+    let result = Plan {}
+    let paths = Set.new<str>()
+    for p in prev.files.keys_view() { let _ = paths.insert(p.clone()) }
+    for p in now.local.keys_view() { let _ = paths.insert(p.clone()) }
+    for p in now.remote.keys_view() { let _ = paths.insert(p.clone()) }
+    let sorted = [p.clone() for p in paths.items_view()]
+    sorted.sort()
+    for path in sorted {
+        let local = now.local.lookup(path)
+        let remote = now.remote.get(path) ?? Option.None<str>
+        let on_disk = local.is_some()
+        let on_device = now.remote.contains(path)
+        if !on_disk && !on_device { continue }
+        let .Some(old) = prev.files.get_view(path) else {
+            if !on_device { result.upload.push(path.clone()) }
+            else if !on_disk { result.download.push(path.clone()) }
+            else { result.conflicts.push(path.clone()) }
+            continue
+        }
+        let l = local != old.local_mtime_secs
+        let r = remote != old.remote_modified_at
+        if !on_device {
+            if old.remote_modified_at.is_some() && !l { result.deleteLocal.push(path.clone()) }
+            else { result.upload.push(path.clone()) }
+        } else if !on_disk {
+            if old.local_mtime_secs.is_some() && !r { result.deleteRemote.push(path.clone()) }
+            else { result.download.push(path.clone()) }
+        } else if l && r {
+            result.conflicts.push(path.clone())
+            let time = std.time.parse_rfc3339(remote ?? "") ?? std.time.Timestamp { ns: 0 }
+            if (local ?? 0) >= (std.num.max(0i64, time.ns) / 1000000000).to_u64() { result.upload.push(path.clone()) }
+            else { result.download.push(path.clone()) }
+        } else if l { result.upload.push(path.clone()) }
+        else if r { result.download.push(path.clone()) }
+    }
+    result
+}
+
+pub fn Client.plan(mut c: Client, local: str, remote: str) -> Plan needs { Http, native.C, std.sys.Clock, std.sys.Fs } fails { Error } {
+    let prev = checkpoint("$local/.sync")?
+    for path in prev.files.keys_view() { let _ = local_path(local, remote, path)? }
+    let now = inventory(mut c, local, remote)?
+    let plan = decide(prev, now)
+    plan.dryRun = true
+    plan
+}
+
+pub fn Client.sync(mut c: Client, local: str, remote: str, yes: bool) -> str needs { Http, native.C, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Error } {
+    let plan = c.plan(local, remote)?
+    plan.dryRun = false
+    let d = plan.download.len()
+    let u = plan.upload.len()
+    let dr = plan.deleteRemote.len()
+    let dl = plan.deleteLocal.len()
+    if d + u + dr + dl != 0 {
+        if !yes {
+            say("Sync will download $d, upload $u, delete remotely $dr, and delete locally $dl files.\n")?
+            let answer = std.text.ascii_lower_str(prompt("Proceed (y/n)? ")?)
+            if answer != "y" && answer != "yes" {
+                let json = std.json.encode(plan)
+                return "{\"cancelled\":true,${json[1..]}"
+            }
+        }
+        let seconds = std.sys.Clock.wall().ns / 1000000000
+        let time = std.time.format_rfc3339(std.time.Timestamp { ns: seconds * 1000000000 })
+        if (try c.json("PUT", "/system/configs/datetime", "{\"value\":${encode(time)}}")) is .Err(_) {
+            std.sys.Stdio.eprintln("warning: could not update reader clock")
+        }
+        if u > 0 { let _ = c.folder(remote)? }
+        for path in plan.download { c.download(path, local_path(local, remote, path)?)? }
+        for path in plan.deleteLocal {
+            let file = local_path(local, remote, path)?
+            std.sys.Fs.remove(file) catch { _ => fail problem("cannot remove $file") }
+        }
+        for path in plan.upload { c.upload(local_path(local, remote, path)?, path)? }
+        for path in plan.deleteRemote {
+            let obj = c.resolve(path)?
+            if field(obj, "entry_type") != "document" { fail problem("sync target changed: $path") }
+            let _ = c.request("DELETE", endpoint(obj)?, "")?
+        }
+    }
+    let refreshed = inventory(mut c, local, remote)?
+    write("$local/.sync", pretty(std.json.encode(snapshot(refreshed)))?)?
+    std.json.encode(plan)
+}

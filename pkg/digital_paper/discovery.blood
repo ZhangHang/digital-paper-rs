@@ -1,0 +1,154 @@
+namespace paper
+
+@derive(std.Json)
+pub struct Device {
+    pub addr: str
+    pub name: str
+    pub serial: str
+}
+
+@derive(std.Json)
+struct Known { addrs: Vec<str> }
+
+priv fn known() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let text = std.sys.Fs.read_text("${config_dir()}/known_devices.json") ?? ""
+    let devices = std.json.decode<Known>(text) ?? Known { addrs: [] }
+    move devices.addrs
+}
+
+pub fn remember(addr: str) needs { std.sys.Fs, std.sys.Env } fails { Error } {
+    let addrs = known()
+    if addrs.contains(addr) { return }
+    addrs.push(addr.clone())
+    addrs.sort()
+    mkdir(config_dir())?
+    write("${config_dir()}/known_devices.json", pretty(std.json.encode(Known { addrs }))?)?
+}
+
+priv fn ipv4(ip: u32) -> str {
+    "${ip >> 24}.${(ip >> 16) & 255}.${(ip >> 8) & 255}.${ip & 255}"
+}
+
+priv fn private_ip(ip: u32) -> bool {
+    ip >> 24 == 10 || ip >> 20 == 2753 || ip >> 16 == 49320
+}
+
+priv fn number(s: str) -> u32 {
+    let parts = s.split(".")
+    if parts.len() != 4 { return 0 }
+    let ip = 0u32
+    for part in parts {
+        let byte = std.num.parse_u64(part) ?? 256
+        if byte > 255 { return 0 }
+        ip = (ip << 8) | byte.to_u32()
+    }
+    ip
+}
+
+priv fn candidates() -> Vec<str> needs { native.C, std.sys.Fs, std.sys.Env } {
+    let unique = Set.new<str>()
+    let _ = unique.insert("digitalpaper.local")
+    for addr in (std.sys.Env.var("DPT_DEVICE_ADDRS") ?? "").split(",") {
+        if addr.trim() != "" { let _ = unique.insert(addr.trim()) }
+    }
+    let pairs = Vec.filled<u32>(512, 0)
+    let n = native.C.interfaces(mut pairs)
+    for addr in known() {
+        let ip = number(addr)
+        let live = !private_ip(ip)
+        for i in 0..(n / 2) {
+            let mask = pairs[2 * i + 1]
+            if (ip & mask) == (pairs[2 * i] & mask) { live = true }
+        }
+        if live { let _ = unique.insert(addr.clone()) }
+    }
+    for i in 0..(n / 2) {
+        let ip = pairs[2 * i]
+        if !private_ip(ip) { continue }
+        let mask = pairs[2 * i + 1]
+        let network = ip & mask
+        let last = network | (mask ^ std.u32.MAX)
+        if last <= network + 1 { continue }
+        if last - network <= 65 {
+            for host in (network + 1)..last {
+                if host != ip { let _ = unique.insert(ipv4(host)) }
+            }
+        } else {
+            let hosts: Vec<u32> = [1, 2, 10, 20, 30, 50, 80, 92, 100, 110, 150, 200, 254]
+            for suffix in hosts {
+                let host = (ip & 0xffffff00) | suffix
+                if host != ip && host > network && host < last { let _ = unique.insert(ipv4(host)) }
+            }
+        }
+    }
+    let out = [x.clone() for x in unique.items_view()]
+    out.sort()
+    out
+}
+
+pub fn valid_host(addr: str) -> bool {
+    if addr.is_empty() { return false }
+    let bracketed = addr.starts_with("[") && addr.ends_with("]")
+    for ch in addr.chars() {
+        if (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 45 || ch == 46 || ch == 95 { continue }
+        if bracketed && (ch == 91 || ch == 93 || ch == 58 || ch == 37) { continue }
+        return false
+    }
+    true
+}
+
+priv fn identify(addr: str, r: Response) -> Device fails { Error } {
+    ensure(r.status)?
+    let info = parse(r.body)?
+    let name = field(info, "model_name")
+    if name.is_empty() { name = field(info, "modelName") }
+    let serial = field(info, "serial_number")
+    if serial.is_empty() { serial = field(info, "serialNumber") }
+    let model = std.text.ascii_lower_str(name)
+    if !model.contains("dpt") && !model.contains("digital paper") && serial == "" { fail problem("device not found") }
+    Device { addr: addr.clone(), name, serial }
+}
+
+priv fn probe(addr: str) -> Device needs { native.C } fails { Error } {
+    if !valid_host(addr) { fail problem("invalid reader address") }
+    let .Some(h) = native.C.open() else { fail problem("HTTP unavailable") }
+    defer native.C.close(h)
+    let url = "http://$addr:8080"
+    let r = exchange(h, "GET", "$url/register/information", "", "", "", 750) catch {
+        _ => {
+            let version = exchange(h, "GET", "$url/api_version", "", "", "", 750)?
+            ensure(version.status)?
+            return Device { addr: addr.clone(), name: "Sony Digital Paper", serial: "" }
+        }
+    }
+    identify(addr, r)?
+}
+
+pub fn discover() -> Vec<Device> needs { native.C, std.tasks.Tasks, std.sys.Env, std.sys.Fs } {
+    let addresses = candidates()
+    let found = std.tasks.par_map<str, Option<Device>>(addresses) { addr => (try probe(addr)).ok() }
+    let devices: Vec<Device> = []
+    for d in found {
+        if d is .Some(device) { devices.push(device.clone()) }
+    }
+    devices
+}
+
+pub fn probe_address(addr: str) -> Device needs { Http } fails { Error } {
+    if !valid_host(addr) { fail problem("invalid reader address") }
+    let r = Http.send("GET", "http://$addr:8080/register/information", "", "", "", 750) catch {
+        _ => {
+            let fallback = Http.send("GET", "http://$addr:8080/api_version", "", "", "", 750)?
+            ensure(fallback.status)?
+            return Device { addr: addr.clone(), name: "Sony Digital Paper", serial: "" }
+        }
+    }
+    return identify(addr, r)?
+}
+
+pub fn select(serial: str) -> Device needs { native.C, std.tasks.Tasks, std.sys.Env, std.sys.Fs } fails { Error } {
+    for device in discover() {
+        if serial == "" || device.serial == serial { return device.clone() }
+    }
+    fail problem("device not found")
+}

@@ -39,3 +39,5 @@ resources/python-runtime/
 # Local reference repos (dev-only, not shipped)
 dpt-tools/
 dpt-rp1-py/
+
+!tests/*.py

@@ -1,0 +1,1 @@
+Package { name: "paper", deps: [Dep { name: "native", allow_ffi: true }] }

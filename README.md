@@ -1,77 +1,55 @@
-# digital-paper-rs
+# Digital Paper in Blood
 
-Rust workspace for managing Sony Digital Paper devices.
+This experimental branch implements the `dpt` CLI and a reusable Sony Digital Paper client in [Blood](https://github.com/anomalyco/blood/releases/tag/v0.0.26). It retains the 29 commands from the Rust version on `main`, inspired by [janten/dpt-rp1-py](https://github.com/janten/dpt-rp1-py).
 
-This repo ships a model-neutral DPT core and the `dpt` command-line tool, inspired by [janten/dpt-rp1-py](https://github.com/janten/dpt-rp1-py).
+The CLI supports discovery over Wi-Fi or USB Ethernet, PIN pairing, PDF transfers and sync, templates, device configuration, screenshots, firmware updates and a macOS PDF service. See [the operating guide](skills/dpt/SKILL.md) and the [Rust comparison](COMPARISON.md).
 
-## Features
+## Build on Apple Silicon
 
-- Device connect/pair flows
-- File transfer and document management
-- Sync, Wi-Fi, configuration, screenshot, and firmware commands
+Install Xcode Command Line Tools and Homebrew OpenSSL with headers and libraries under `/opt/homebrew`. The tested configuration used macOS 27.3, Apple Clang 21, the macOS libcurl SDK and OpenSSL 4.1.1. Blood is pre-alpha. The workspace pins 0.0.26.
 
-## Project Scope
-
-- Model-neutral DPT command-line management
-- Wi-Fi and USB Ethernet connections
-- This is personal software and intentionally pragmatic
-
-## Repository Layout
-
-- `apps/digital-paper-cli` DPT CLI app
-- `crates/digital-paper` model-neutral client library
-- [`skills/dpt`](skills/dpt/SKILL.md) Codex skill for operating the CLI
-
-The core exposes `DigitalPaperClient` and keeps device protocol, authentication, discovery,
-document operations, configuration, and synchronization behind that boundary. The CLI owns
-argument parsing, local file output, and terminal presentation. Future companion apps can use
-the core without depending on CLI behavior.
-
-## Portability
-
-The core uses RustCrypto for RSA and AES-CBC, and rustls for HTTPS. OpenSSL and native TLS are
-not required. LAN interface probing is enabled by the default `lan-discovery` feature and can be
-disabled for mobile or embedded consumers with `--no-default-features`.
-
-```bash
-cargo check -p digital-paper --no-default-features
-cargo check -p digital-paper --no-default-features --target aarch64-unknown-linux-ohos
-cargo check -p digital-paper --no-default-features --target aarch64-apple-ios
+```sh
+brew install openssl
+make bootstrap
+make check test
+make release
+target/blood/release/dpt --help
 ```
 
-HarmonyOS and Apple clients should provide platform-native MDNS discovery and call the core with
-the resolved endpoint. HarmonyOS can expose the core through Node-API, while Apple clients can
-package Rust static libraries in an XCFramework.
+`make bootstrap` downloads the tagged upstream installer and installs the checksum-verified compiler under `target/blood-sdk`. It leaves your default compiler and shell configuration alone. Skip it if Blood 0.0.26 is on PATH. Override the executable with `make BLOOD=/path/to/blood release`. Development builds go to `target/blood/dpt`.
 
-## Quick Start
+The executable dynamically links libcurl and libcrypto. Keep the compatible OpenSSL library installed. The local Homebrew library targets macOS 27, which triggers a linker warning against Blood’s macOS 15 deployment target. Older macOS releases and other platforms remain unverified.
 
-Requirements:
+## First connection
 
-- Rust toolchain (stable)
-
-Run:
-
-```bash
-make check
-make build
-make run-cli ARGS="list-documents"
+```sh
+target/blood/release/dpt --addr digitalpaper.local list-folders
+target/blood/release/dpt --addr digitalpaper.local list-documents
+target/blood/release/dpt --addr digitalpaper.local document-info 'Document/Books/Example.pdf'
 ```
 
-Direct cargo examples:
+Omit `--addr` to discover readers. Use `--serial` to select one discovered reader. `DPT_DEVICE_ADDRS` adds comma-separated candidates. Registration uses HTTP on port 8080. The device API uses HTTPS on 8443. Like the Rust client, this client accepts the reader's self-signed certificate without checking its identity. Use a trusted local network and verify which reader answered before sending credentials or files.
 
-```bash
-cargo run --locked -p digital-paper-cli --bin dpt -- --help
-cargo run --locked -p digital-paper-cli --bin dpt -- --addr digitalpaper.local list-documents
-```
+Existing pairings work without conversion. Supply both `--client-id` and `--key` as file paths or use `deviceid.dat` and `privatekey.dat` in the first applicable directory below.
 
-## Configuration
+1. `$DPT_CONFIG_DIR`
+2. `$XDG_CONFIG_HOME/dpt`
+3. `$HOME/.config/dpt`
 
-- `DPT_CONFIG_DIR`: credentials and discovery state directory (`deviceid.dat`, `privatekey.dat`, pending pairing, known devices)
+The client also searches the Sony Digital Paper App support directory. Pair a new reader with `dpt --addr <host> register` and enter the eight-digit PIN when prompted. Keep keys, pending pairing data and configuration exports private.
 
-## Contributing
+## Synchronization
 
-Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and contribution workflow.
+`dpt sync <local-folder> [remote-folder]` uses a bidirectional PDF checkpoint at `<local-folder>/.sync`. The remote default is `Document`. Use an existing local directory and specify a dedicated remote directory. Deletions can propagate either way. Keep backups.
 
-## License
+Sync requires a complete reader inventory with a matching count. It ignores non-PDF entries and rejects invalid paths, symlinks inside the local folder and unreadable checkpoints before applying a plan. Answering no cancels before folder creation, clock updates or transfers. `--yes` before `sync` skips the prompt. A successful sync replaces the checkpoint after refreshing both inventories. First-time overlaps are reported as conflicts. When both versions changed since a checkpoint, the newer timestamp wins, with local winning ties.
 
-Licensed under Apache-2.0. See [LICENSE](LICENSE).
+## Source and tests
+
+- `apps/dpt` handles command parsing, output and the macOS print service.
+- `pkg/digital_paper` owns the protocol, client state, pairing, document operations, settings and sync. The `paper.Http` service is replaceable in tests. `Client.plan` computes a read-only plan.
+- `pkg/native` binds libcurl, OpenSSL and local interface enumeration. Normal builds require neither Rust nor Python.
+
+For the isolated reader fixture and the Rust comparison, see [CONTRIBUTING.md](CONTRIBUTING.md). The simulator verified pairing, authentication, transfers, sync and firmware prechecks. Physical reader acceptance remains open.
+
+Licensed under [Apache-2.0](LICENSE).

@@ -1,38 +1,62 @@
-.PHONY: help check test build build-release run-cli release clean dpt-cli
+.PHONY: help bootstrap check test build build-release release run-cli dpt-cli integration compare reference clean
 
-CLI_PKG := digital-paper-cli
+VERSION := 0.0.26
+SDK := $(CURDIR)/target/blood-sdk
+LOCAL := $(SDK)/toolchains/v$(VERSION)/blood
+BLOOD ?= $(if $(wildcard $(LOCAL)),$(LOCAL),blood)
+PYTHON ?= python3
+BIN := target/blood/dpt
+RELEASE := target/blood/release/dpt
+BASE := 516fbfbf6cc22f13a3d420d4ded26171281bcc33
+REF := target/reference/$(BASE)
+RUST := $(REF)/target/release/dpt
 
 help:
-	@printf "%s\n" \
-		"Targets:" \
-		"  make check         - cargo check the whole workspace" \
-		"  make test          - run workspace tests" \
-		"  make build         - build the whole workspace" \
-		"  make build-release - build the whole workspace in release mode" \
-		"  make run-cli       - run the CLI (append ARGS='...')" \
-		"  make dpt-cli       - legacy alias for run-cli" \
-		"  make release       - release build" \
-		"  make clean         - cargo clean"
+	@printf '%s\n' 'make bootstrap    Install the pinned Blood compiler locally' \
+	  'make check        Check workspace and run lint' \
+	  'make test         Run native Blood tests' \
+	  'make build        Build target/blood/dpt' \
+	  'make release      Build target/blood/release/dpt' \
+	  'make run-cli ARGS="list-documents"' \
+	  'make integration  Test against a loopback reader' \
+	  'make compare      Compare with the Rust release at $(BASE)'
+
+bootstrap:
+	mkdir -p "$(SDK)"
+	curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v$(VERSION)/tools/install/install.sh -o "$(SDK)/install.sh"
+	sh "$(SDK)/install.sh" --root "$(SDK)" --version $(VERSION) --no-default
+	"$(LOCAL)" --version
 
 check:
-	cargo check
+	"$(BLOOD)" check
+	"$(BLOOD)" lint
 
 test:
-	cargo test
+	"$(BLOOD)" test --engine native
 
 build:
-	cargo build
+	@mkdir -p $(dir $(BIN))
+	"$(BLOOD)" build --dev dpt.main -o $(BIN)
 
-build-release:
-	cargo build --release
+build-release release:
+	@mkdir -p $(dir $(RELEASE))
+	"$(BLOOD)" build --release dpt.main -o $(RELEASE)
 
-run-cli:
-	cargo run -p $(CLI_PKG) --bin dpt -- $(ARGS)
+run-cli dpt-cli: build
+	$(BIN) $(ARGS)
 
-dpt-cli:
-	@$(MAKE) run-cli ARGS="$(ARGS)"
+integration: release
+	$(PYTHON) tests/integration.py $(RELEASE)
 
-release: build-release
+reference:
+	mkdir -p $(REF)
+	git archive --output=$(REF)/rust.tar $(BASE) Cargo.toml Cargo.lock apps crates
+	tar -xf $(REF)/rust.tar -C $(REF)
+	cargo build --release --locked --manifest-path $(REF)/Cargo.toml --target-dir $(REF)/target --bin dpt
+
+compare: release reference
+	$(PYTHON) tests/integration.py $(RELEASE) $(RUST)
+	$(PYTHON) tests/compare.py $(RELEASE) $(RUST) $(REF)
 
 clean:
-	cargo clean
+	rm -rf target/blood target/reference/$(BASE)

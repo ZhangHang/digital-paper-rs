@@ -1,0 +1,92 @@
+namespace paper
+
+@derive(std.Json)
+pub struct Wifi {
+    pub connected: bool
+    pub id: str
+    pub security: str
+    pub ssid: str
+}
+
+@derive(std.Json)
+struct WifiConfig {
+    ssid: str, security: str, passwd: str, dhcp: str, staticAddress: str,
+    gateway: str, networkMask: str, dns1: str, dns2: str, proxy: str
+}
+
+pub fn Client.wifi_list(mut c: Client, scan: bool) -> Vec<Wifi> needs { Http, native.C, std.sys.Clock } fails { Error } {
+    let data = if scan { c.json("POST", "/system/controls/wifi_accesspoints/scan", "{}")? }
+        else { c.json("GET", "/system/configs/wifi_accesspoints")? }
+    let networks: Vec<Wifi> = []
+    for v in items(data, "aplist")? {
+        let ssid = std.text.from_utf8(decode(field(v, "ssid")) ?? []) ?? ""
+        let security = field(v, "security")
+        let state = v.get("connected") ?? std.json.Value.Null
+        let connected = !scan && ((state.as_bool() ?? false) || field(v, "connected") == "on" || field(v, "connected") == "true")
+        networks.push(Wifi { connected, id: "$ssid|$security", security, ssid })
+    }
+    networks
+}
+
+pub fn Client.wifi_change(mut c: Client, text: str, remove: bool) needs { Http, native.C, std.sys.Clock } fails { Error } {
+    let cfg = std.json.decode<WifiConfig>(text) catch { _ => fail problem("invalid Wi-Fi configuration") }
+    if remove {
+        let _ = c.request("DELETE", "/system/configs/wifi_accesspoints/${component(cfg.ssid)}/${component(cfg.security)}", "")?
+    } else {
+        let body = Map.new<str, str>()
+        body.insert("ssid", base64(cfg.ssid))
+        body.insert("security", cfg.security.clone())
+        body.insert("passwd", cfg.passwd.clone())
+        body.insert("dhcp", cfg.dhcp.clone())
+        body.insert("static_address", cfg.staticAddress.clone())
+        body.insert("gateway", cfg.gateway.clone())
+        body.insert("network_mask", cfg.networkMask.clone())
+        body.insert("dns1", cfg.dns1.clone())
+        body.insert("dns2", cfg.dns2.clone())
+        body.insert("proxy", cfg.proxy.clone())
+        let _ = c.json("PUT", "/system/controls/wifi_accesspoints/register", std.json.encode(body))?
+    }
+}
+
+pub fn Client.set_config(mut c: Client, value: std.json.Value) needs { Http, native.C, std.sys.Clock } fails { Error } {
+    let .Object { keys, values } = value else { fail problem("configuration payload must be a JSON object") }
+    for i in 0..keys.len() {
+        c.set_value(keys.get(i), values.get(i))?
+    }
+}
+
+pub const TEMPLATES: str = "/viewer/configs/note_templates"
+
+pub fn Client.upload_template(mut c: Client, file: str, name: str) needs { Http, native.C, std.sys.Clock, std.sys.Fs } fails { Error } {
+    let bytes = read(file)?
+    let filename = basename(name)
+    let body = "{\"templateName\":${encode(filename)},\"document_source\":\"\"}"
+    let id = required(c.json("POST", TEMPLATES, body)?, "note_template_id")?
+    let _ = c.request("PUT", "$TEMPLATES/${component(id)}/file", bytes, filename)?
+}
+
+pub fn Client.delete_template(mut c: Client, name: str) needs { Http, native.C, std.sys.Clock } fails { Error } {
+    for v in items(c.json("GET", TEMPLATES)?, "template_list")? {
+        if field(v, "template_name") == name {
+            let id = required(v, "note_template_id")?
+            let _ = c.request("DELETE", "$TEMPLATES/${component(id)}", "")?
+            return
+        }
+    }
+    fail problem("device not found")
+}
+
+pub fn Client.display(mut c: Client, path: str, page: u32) needs { Http, native.C, std.sys.Clock } fails { Error } {
+    let id = required(c.resolve(path)?, "entry_id")?
+    let _ = c.json("PUT", "/viewer/controls/open2", "{\"document_id\":${encode(id)},\"page\":$page}")?
+}
+
+pub fn Client.update_firmware(mut c: Client, file: str) needs { Http, native.C, std.sys.Clock, std.sys.Fs } fails { Error } {
+    let path = "/system/controls/update_firmware"
+    let _ = c.request("PUT", "$path/file", read(file)?, "FwUpdater.pkg")?
+    let check = c.json("GET", "$path/precheck")?
+    if field(check, "battery") != "ok" || field(check, "image_file") != "ok" {
+        fail problem("firmware precheck failed")
+    }
+    let _ = c.json("PUT", path, "{}")?
+}

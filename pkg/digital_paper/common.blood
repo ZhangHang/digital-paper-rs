@@ -1,0 +1,101 @@
+namespace paper
+
+pub fn problem(msg: str) -> Error { Error { message: msg.clone() } }
+
+pub fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    std.sys.Fs.read(path) catch { _ => fail problem("failed to read $path") }
+}
+
+pub fn read_text(path: str) -> str needs { std.sys.Fs } fails { Error } {
+    std.sys.Fs.read_text(path) catch { _ => fail problem("failed to read $path as UTF-8") }
+}
+
+pub fn write(path: str, data: [u8]) needs { std.sys.Fs } fails { Error } {
+    // Private files include user PDFs, the Wi-Fi export and pending pairing keys.
+    let file = std.sys.AtomicFile.create(path, 0o600) catch { _ => fail problem("cannot create $path") }
+    file.write_all(data) catch {
+        _ => {
+            std.sys.AtomicFile.abort(move file)
+            fail problem("failed to write $path")
+        }
+    }
+    std.sys.AtomicFile.commit(move file) catch { _ => fail problem("failed to replace $path") }
+}
+
+pub fn mkdir(path: str) needs { std.sys.Fs } fails { Error } {
+    if path != "" { std.sys.Fs.make_dir_all(path) catch { _ => fail problem("cannot create $path") } }
+}
+
+pub fn config_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("DPT_CONFIG_DIR") is .Some(path) { return path.clone() }
+    let home = std.sys.Env.var("HOME") ?? "."
+    let config = std.sys.Env.var("XDG_CONFIG_HOME") ?? "$home/.config"
+    "$config/dpt"
+}
+
+pub fn parse(bytes: [u8]) -> std.json.Value fails { Error } {
+    std.json.Value.parse_bytes(bytes) catch { _ => fail problem("invalid JSON") }
+}
+
+pub fn pretty(text: str) -> str fails { Error } {
+    std.json.format_pretty(text) catch { _ => fail problem("invalid JSON") }
+}
+
+pub fn field(v: std.json.Value, key: str) -> str {
+    let .Some(x) = v.get_view(key) else { return "" }
+    x.as_str() ?? ""
+}
+
+pub fn required(v: std.json.Value, key: str) -> str fails { Error } {
+    let s = field(v, key)
+    if s.is_empty() { fail problem("missing $key") }
+    s
+}
+
+pub fn items(v: std.json.Value, key: str) -> Vec<std.json.Value> fails { Error } {
+    let .Some(xs) = v.get_view(key) else { fail problem("missing $key") }
+    let .List { items: values } = xs else { fail problem("expected array for $key") }
+    let out: Vec<std.json.Value> = []
+    for i in 0..values.len() { out.push(values.get(i).clone()) }
+    out
+}
+
+pub fn encode(s: str) -> str { std.json.encode(s) }
+
+pub fn component(s: str) -> str {
+    let out = ""
+    std.enc.push_percent(mut out, s, .Component)
+    out
+}
+
+pub fn quote_plus(s: str) -> str {
+    component(s).replace("%20", "+").replace(".", "%2E").replace("_", "%5F").replace("-", "%2D").replace("~", "%7E")
+}
+
+pub fn base64(data: [u8]) -> str { std.enc.base64_str(data, .Standard) }
+
+pub fn decode(s: str) -> Vec<u8> fails { Error } {
+    std.enc.base64_decode_vec(s, .Standard) catch { _ => fail problem("invalid base64") }
+}
+
+pub fn basename(path: str) -> str { std.path.file_name(path) ?? "document.pdf" }
+
+pub fn rooted(path: str) -> str {
+    let p = std.text.trim_matches(path, "/")
+    if p == "Document" || p.starts_with("Document/") { p } else { "Document/$p" }
+}
+
+pub fn say(s: str) needs { std.sys.Stdio } fails { Error } {
+    std.sys.Stdio.write_out(s) catch { _ => fail problem("cannot write output") }
+}
+
+pub fn prompt(s: str) -> str needs { std.sys.Stdio } fails { Error } {
+    say(s)?
+    let line = std.bytes.Bytes.new()
+    while line.len() < 4096 {
+        let n = std.sys.Stdio.read_in(mut line) catch { _ => fail problem("cannot read input") }
+        if n == 0 || std.bytes.find_byte(line, 0, line.len(), 10) < line.len() { break }
+    }
+    let text = line.to_str() catch { _ => fail problem("invalid input") }
+    (text.lines().get(0) ?? "").trim()
+}

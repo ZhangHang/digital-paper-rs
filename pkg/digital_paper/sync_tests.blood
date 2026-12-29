@@ -1,0 +1,54 @@
+namespace paper
+
+priv fn previous(path: str) -> Checkpoint {
+    let files = Map.new<str, Stamp>()
+    files.insert(path.clone(), Stamp { local_mtime_secs: .Some(20), remote_modified_at: .Some("1970-01-01T00:00:10Z") })
+    Checkpoint { files }
+}
+
+test "initial conflicts, changes on both sides, and ties" {
+    let p = "Document/a.pdf"
+    let now = Inventory { local: Map.new(), remote: Map.new() }
+    now.local.insert(p.clone(), 30)
+    let empty = Checkpoint { files: Map.new() }
+    assert decide(empty, now).upload.len() == 1
+    now.remote.insert(p.clone(), .Some("1970-01-01T00:00:30Z"))
+    let initial = decide(empty, now)
+    assert initial.conflicts.len() == 1 && initial.download.is_empty() && initial.upload.is_empty()
+    let both = decide(previous(p), now)
+    assert both.conflicts.len() == 1 && both.upload.len() == 1
+    now.remote.insert(p.clone(), .Some("1970-01-01T00:00:31Z"))
+    assert decide(previous(p), now).download.len() == 1
+}
+
+test "no work for an unchanged snapshot" (seed: u64, mut tape: std.Tape) {
+    let files = Inventory { local: Map.new(), remote: Map.new() }
+    for i in 0..tape.pick(30) {
+        let p = "Document/$seed-$i.pdf"
+        files.local.insert(p.clone(), tape.pick(100000))
+        files.remote.insert(p, .Some("2026-01-01T00:00:00Z"))
+    }
+    let plan = decide(snapshot(files), files)
+    assert plan.upload.is_empty() && plan.download.is_empty()
+    assert plan.deleteRemote.is_empty() && plan.deleteLocal.is_empty() && plan.conflicts.is_empty()
+}
+
+test "a surviving edit wins over deletion" {
+    let p = "Document/a.pdf"
+    let now = Inventory { local: Map.new(), remote: Map.new() }
+    now.local.insert(p.clone(), 20)
+    assert decide(previous(p), now).deleteLocal.len() == 1
+    now.local.insert(p.clone(), 21)
+    assert decide(previous(p), now).upload.len() == 1
+    let _ = now.local.remove(p)
+    now.remote.insert(p.clone(), .Some("1970-01-01T00:00:10Z"))
+    assert decide(previous(p), now).deleteRemote.len() == 1
+    now.remote.insert(p.clone(), .Some("1970-01-01T00:00:11Z"))
+    assert decide(previous(p), now).download.len() == 1
+}
+
+test "reject paths outside sync directory" {
+    for p in ["Document/../a", "Document//a", "Document/./a", "Other/a"] {
+        assert (try local_path("test", "Document", p)).is_err()
+    }
+}

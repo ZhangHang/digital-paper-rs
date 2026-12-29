@@ -1,0 +1,34 @@
+namespace dpt
+
+test "every command accepts its required arguments and exposes help" {
+    assert commands().len() == 29
+    for spec in commands() {
+        let parts = spec.split(" ")
+        let args: Vec<str> = [parts[0].clone()]
+        for part in parts {
+            if part.starts_with("<") { args.push("test") }
+        }
+        assert parse(args)?.command == parts[0]
+        assert help(parts[0]).starts_with("Usage: dpt $spec")
+        args.push("extra")
+        args.push("extra")
+        assert (try parse(args)).is_err()
+    }
+}
+
+test "global flags, default page and validation" {
+    let opts = parse(["-yq", "--addr=reader.local", "--serial", "abc", "display-document", "a.pdf"])?
+    assert opts.yes && opts.quiet && opts.addr == "reader.local"
+    assert opts.serial == "abc" && opts.page == 1
+    assert (try parse(["upload"])).is_err()
+    assert (try parse(["sync", "--yes", "."])).is_err()
+    assert (try parse(["display-document", "a.pdf", "4294967296"])).is_err()
+    assert (try parse(["not-a-command"])).is_err()
+}
+
+test "print service quotes executable and upload file" {
+    let cmd = script(Args { addr: "digitalpaper.local" }, "/path with a ' quote/dpt")
+    assert cmd.contains("quoted form of p")
+    assert cmd.contains("--addr 'digitalpaper.local'")
+    assert shell_quote("a'b") == "'a'\\''b'"
+}

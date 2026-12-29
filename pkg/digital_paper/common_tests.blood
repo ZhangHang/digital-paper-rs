@@ -1,0 +1,56 @@
+namespace paper
+
+test "remote paths are rooted exactly once" (seed: u64) {
+    let file = "测试 Folder/$seed + a_-.pdf"
+    assert rooted(file) == "Document/$file"
+    assert rooted("/Document/$file/") == rooted(file)
+    assert quote_plus("Document/Meeting Notes +_.pdf") == "Document%2FMeeting+Notes+%2B%5F%2Epdf"
+    assert rooted("Document") == "Document"
+}
+
+test "reader cookie may follow other cookies" {
+    assert cookie("Set-Cookie: one=2\r\nset-cookie: Credentials=abc==; Path=/; HttpOnly\r\n")? == "Credentials=abc=="
+    assert (try cookie("Set-Cookie: Other=abc")).is_err()
+}
+
+test "credential lookup and remembered readers use the configured directory" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home")
+        assert config_dir() == "/home/.config/dpt"
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/config")
+        assert config_dir() == "/config/dpt"
+        std.sys.Env.Test.set("DPT_CONFIG_DIR", "/test")
+        assert config_dir() == "/test"
+        remember("reader.local")?
+        remember("reader.local")?
+        assert known().len() == 1 && known()[0] == "reader.local"
+        write("/test/deviceid.dat", "client\n")?
+        write("/test/privatekey.dat", "key\n")?
+        assert from_dir(config_dir())?.id == "client"
+    }
+}
+
+test "reader targets and private IPv4 subnets" {
+    assert valid_host("digitalpaper.local")
+    assert valid_host("[fe80::2%25en7]")
+    assert !valid_host("other.example/path")
+    assert !valid_host("untrusted@host")
+    assert private_ip(number("172.31.255.254"))
+    assert !private_ip(number("172.32.0.1"))
+    assert ipv4(number("192.168.1.92")) == "192.168.1.92"
+}
+
+test "pairing wraps authenticated payloads and rejects modified tags" {
+    provide { native.C, std.sys.Random.Fixed } {
+        let p = Pending { addr: "localhost", n1: [], n2: [], auth_key: Vec.filled(32, 2),
+            key_wrap_key: Vec.filled(16, 1), yb: [], ya: [], e_hash: [], m3hmac: [] }
+        let data = std.bytes.of_str("wire data")
+        let wrapped = wrap(p, data)?
+        assert unwrap(p, wrapped)? == data
+        wrapped[0] = wrapped[0] ^ 1
+        assert (try unwrap(p, wrapped)).is_err()
+        assert (try unwrap(p, [])).is_err()
+        let roundtrip = std.json.decode<Pending>(std.json.encode(p))?
+        assert roundtrip.auth_key == p.auth_key
+    }
+}

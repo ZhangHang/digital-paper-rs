@@ -1,0 +1,134 @@
+namespace dpt
+
+struct Args {
+    command: str = ""
+    values: Vec<str> = []
+    addr: str = ""
+    serial: str = ""
+    id: str = ""
+    key: str = ""
+    yes: bool = false
+    quiet: bool = false
+    page: u32 = 1
+    help: bool = false
+}
+
+struct Usage { message: str }
+
+priv fn commands() -> Vec<str> {
+    [
+        "register", "list-documents", "list-folders", "list-templates",
+        "document-info [REMOTE_PATH]", "upload <LOCAL_PATH> [REMOTE_PATH]",
+        "upload-template <LOCAL_PATH> [TEMPLATE_NAME]", "download <REMOTE_PATH> <LOCAL_PATH>",
+        "delete <REMOTE_PATH>", "delete-folder <REMOTE_PATH>", "delete-template <TEMPLATE_NAME>",
+        "new-folder <REMOTE_PATH>", "move-document <OLD_PATH> <NEW_PATH>",
+        "copy-document <OLD_PATH> <NEW_PATH>", "wifi", "wifi-list", "wifi-scan",
+        "wifi-add <CONFIG_FILE>", "wifi-del <CONFIG_FILE>", "wifi-enable", "wifi-disable",
+        "get-configuration <PATH>", "set-configuration <PATH>", "display-document <REMOTE_PATH> [PAGE]",
+        "update-firmware <LOCAL_PATH>", "sync <LOCAL_PATH> [REMOTE_PATH]", "screenshot <FILENAME>",
+        "install-print-service", "help [COMMAND]",
+    ]
+}
+
+priv fn usage(cmd: str) -> str fails { Usage } {
+    for spec in commands() {
+        if spec == cmd || spec.starts_with("$cmd ") { return spec.clone() }
+    }
+    fail Usage { message: "unrecognized subcommand '$cmd'" }
+}
+
+priv fn pad(text: str, width: u64) -> str {
+    let result = text.clone()
+    while result.len() < width { result.push(" ") }
+    result
+}
+
+priv fn help(cmd: str) -> str {
+    if cmd != "" {
+        let spec = usage(cmd) ?? cmd.clone()
+        let parts = spec.split(" ")
+        let out = "Usage: dpt $spec\n"
+        if parts.len() > 1 {
+            out.push("\nArguments:\n")
+            let width = 0u64
+            for i in 1..parts.len() { width = std.num.max(width, parts[i].len()) }
+            for i in 1..parts.len() {
+                out.push("  ${pad(parts[i], width + 2)}")
+                if cmd == "sync" && i == 2 { out.push("[default: Document]") }
+                if cmd == "display-document" && i == 2 { out.push("[default: 1]") }
+                out.push("\n")
+            }
+        }
+        out.push("\nOptions:\n  -h, --help  Print help\n")
+        return out
+    }
+    let out = "Remote control for Digital Paper and compatible readers\n\nUsage: dpt [OPTIONS] <COMMAND>\n\nCommands:\n"
+    for spec in commands() {
+        let name = spec.split(" ")[0].clone()
+        out.push("  ${pad(name, 23)}\n")
+    }
+    out.push("\nOptions:\n")
+    for flag in ["    --client-id <CLIENT_ID>", "    --key <KEY>", "    --addr <ADDR>", "    --serial <SERIAL>", "-y, --yes", "-q, --quiet"] {
+        out.push("  ${pad(flag, 29)}\n")
+    }
+    out.push("  -h, --help                   Print help\n")
+    out
+}
+
+priv fn parse(argv: Vec<str>) -> Args fails { Usage } {
+    let a = Args {}
+    let i = 0u64
+    let positional = false
+    let seen = Set.new<str>()
+    while i < argv.len() {
+        let arg = argv[i].clone()
+        i += 1
+        if !positional && arg == "--" { positional = true; continue }
+        if !positional && (arg == "-h" || arg == "--help") { a.help = true; return a }
+        if a.command != "" {
+            if !positional && arg.starts_with("-") && arg != "-" { fail Usage { message: "unexpected argument '$arg'" } }
+            a.values.push(arg)
+            continue
+        }
+        if !arg.starts_with("-") {
+            let _ = usage(arg)?
+            a.command = arg
+            continue
+        }
+        let eq = arg.find("=") ?? arg.len()
+        let key = arg[0..eq].clone()
+        if !seen.insert(key.clone()) { fail Usage { message: "duplicate option '$key'" } }
+        if arg == "--yes" || arg == "-y" { a.yes = true; continue }
+        if arg == "--quiet" || arg == "-q" { a.quiet = true; continue }
+        if arg == "-qy" || arg == "-yq" { a.yes = true; a.quiet = true; continue }
+        if key != "--addr" && key != "--serial" && key != "--key" && key != "--client-id" {
+            fail Usage { message: "unexpected argument '$arg'" }
+        }
+        let value = if eq < arg.len() { arg[eq + 1..].clone() } else {
+            if i >= argv.len() || argv[i].starts_with("-") { fail Usage { message: "a value is required for '$key'" } }
+            i += 1
+            argv[i - 1].clone()
+        }
+        if value == "" { fail Usage { message: "empty value for '$key'" } }
+        match key {
+            "--addr" => a.addr = value,
+            "--serial" => a.serial = value,
+            "--client-id" => a.id = value,
+            _ => a.key = value,
+        }
+    }
+    if a.command == "" { fail Usage { message: help("") } }
+    let spec = usage(a.command)?
+    let parts = spec.split(" ")
+    let needed = 0u64
+    for part in parts { if part.starts_with("<") { needed += 1 } }
+    if a.values.len() < needed || a.values.len() >= parts.len() {
+        fail Usage { message: "Usage: dpt $spec" }
+    }
+    if a.command == "display-document" && a.values.len() == 2 {
+        let page = std.num.parse_u64(a.values[1]) ?? std.u64.MAX
+        if page > 4294967295 { fail Usage { message: "invalid page number" } }
+        a.page = page.to_u32()
+    }
+    a
+}

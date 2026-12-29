@@ -7,7 +7,7 @@ description: Use the digital-paper-rs dpt CLI to connect to Sony Digital Paper o
 
 ## Connect and inspect
 
-- Use the Rust `dpt` CLI from `digital-paper-rs`. From its checkout, run `cargo build --locked -p digital-paper-cli` and use `target/debug/dpt`, or use an installed copy. Use `dpt <command> --help` for exact arguments.
+- Use the Blood branch’s `dpt` CLI. Run `make release` in the checkout and use `target/blood/release/dpt`. The build requires Blood 0.0.26, libcurl and OpenSSL. See the repository README for `make bootstrap`. Use `dpt <command> --help` for exact arguments.
 - Start with `dpt list-documents` or `dpt list-folders`. The CLI discovers a reader when no address is provided. With multiple readers, use the known `--addr` or `--serial` before the subcommand and confirm which reader answers before writes.
 - For USB Ethernet, try `dpt --addr digitalpaper.local list-documents`. If it fails, check whether the reader appears as a USB network interface and whether the hostname resolves on that link. A link-local IPv6 address needs its interface scope. See the [USB Ethernet guide](https://github.com/janten/dpt-rp1-py/blob/master/docs/linux-ethernet-over-usb.md) for bringing up the link. A restricted shell can fail to reach an otherwise working USB network interface. Compare host and sandbox behavior before diagnosing the reader.
 - Use `dpt --addr <address> register` when pairing is needed. It asks for the PIN displayed on the reader. Credentials live under `DPT_CONFIG_DIR`, `$XDG_CONFIG_HOME/dpt`, or `~/.config/dpt`. Keep the PIN and private key out of logs and reports.
@@ -30,5 +30,5 @@ dpt move-document 'Document/Books/Reference/Example.pdf' 'Document/Books/Referen
 
 ## Synchronize PDFs
 
-- Use `dpt sync '<local-folder>' 'Document/<remote-folder>'` with an explicit, dedicated folder pair. Sync is bidirectional and can propagate deletions in either direction. It stores a `.sync` checkpoint in the local folder. Keep a separate checkpoint per folder pair and review the displayed counts before proceeding. The CLI has no read-only dry run. It can create the remote folder and attempt to set the reader clock before asking for confirmation. `--yes` skips confirmation.
+- Use `dpt sync '<local-folder>' 'Document/<remote-folder>'` with an explicit, dedicated folder pair. Sync is bidirectional and can propagate deletions in either direction. It stores a `.sync` checkpoint in the local folder. Keep a separate checkpoint per folder pair and review the displayed counts before proceeding. The CLI has no read-only dry run. The Blood client checks the inventory before prompting. Cancelling leaves the reader clock, remote folders, documents and checkpoint unchanged. Put `--yes` before `sync` to skip confirmation. After a failed sync, inspect both sides before retrying.
 - For generated PDFs, upload changed exports to a dedicated folder when the intended flow is one-way. Save an annotated device copy before replacing the PDF it belongs to. Use versioned filenames when pagination changes and the older annotations still matter.

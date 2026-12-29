@@ -1,42 +1,36 @@
 # Contributing
 
-Thanks for your interest in contributing.
+Use a feature branch, keep changes focused and test behavior at the client and CLI boundaries. Keep the client model-neutral and the Sony protocol in Blood. Restrict C code to native library adapters.
 
-## Development Setup
+## Local checks
 
-1. Install Rust stable.
-2. Clone the repo.
-3. Run checks:
+Follow [the build instructions](README.md#build-on-apple-silicon), then run the following commands.
 
-```bash
-make check
-make test
+```sh
+make check test build release
+make run-cli ARGS="--help"
 ```
 
-## Workflow
+Tests use Blood's native engine for the FFI adapters. The production code needs no Rust toolchain. The Blood toolchain cache lives outside the checkout. If the default cache is unavailable, set `BLOOD_CACHE_DIR` to a writable directory outside the repository.
 
-1. Create a feature branch.
-2. Make focused changes.
-3. Ensure all workspace checks pass:
+## Reader fixture
 
-```bash
-make check
-make test
+Use Python 3 with `cryptography`. The tested version was 51.0.1. Its legacy finite-field DH interface, required to simulate the Sony protocol, issues a deprecation warning.
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install 'cryptography==51.0.1'
+make integration PYTHON=.venv/bin/python
 ```
 
-4. Open a PR with:
-- clear summary
-- rationale
-- test notes
+The fixture binds only to `127.0.0.1` on ports 8080 and 8443. It creates temporary credentials, a self-signed test certificate and a private home directory. On macOS, it compiles the print service there without starting it. The integration tests use the release executable.
 
-## Project Notes
+## Compare with Rust
 
-- Keep the core and `dpt` CLI model-neutral.
-- Use the connected RP1 for read-only acceptance before device writes.
-- Prefer configuration/constants over hardcoded values.
+Install Rust stable with Cargo and fetch enough Git history to include commit `516fbfb`. Run `make compare PYTHON=.venv/bin/python`. The target exports that commit under `target/reference`, builds with its original lockfile, checks interoperability, then runs [the benchmark](COMPARISON.md). Raw samples go to `target/blood/comparison.json`. No checkout switch or live reader is needed.
 
-## Code Style
+## Hardware
 
-- Keep changes minimal and scoped.
-- Avoid unrelated refactors in the same PR.
-- Add tests for behavior changes when practical.
+Start with a read-only folder and document inventory on the intended reader. Confirm the device identity before transfers. Use a dedicated test directory and verify downloaded bytes. Keep destructive operations, network reconfiguration and firmware tests confined to the simulator unless explicitly requested.
+
+Include the behavioral changes, tests and any unverified hardware paths in the pull request.
