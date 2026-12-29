@@ -1,0 +1,27 @@
+namespace dpt
+
+priv fn shell_quote(s: str) -> str {
+    let safe = s.replace("'", "'\\''")
+    "'$safe'"
+}
+
+priv fn script(a: Args, exe: str) -> str {
+    let command = shell_quote(exe)
+    if a.addr != "" { command.push(" --addr ${shell_quote(a.addr)}") }
+    if a.serial != "" { command.push(" --serial ${shell_quote(a.serial)}") }
+    if a.id != "" { command.push(" --client-id ${shell_quote(a.id)} --key ${shell_quote(a.key)}") }
+    let escaped = command.replace("\\", "\\\\").replace("\"", "\\\"")
+    "on open theFiles\nrepeat with f in theFiles\nset p to POSIX path of f\ndo shell script \"$escaped upload \" & quoted form of p\nend repeat\nend open"
+}
+
+priv fn install(a: Args) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { paper.Error } {
+    if !std.os.macos() { fail paper.problem("install-print-service is only available on macOS") }
+    let .Some(home) = std.sys.Env.var("HOME") else { fail paper.problem("home directory is unavailable") }
+    let dir = "$home/Library/PDF Services"
+    paper.mkdir(dir)?
+    let dst = "$dir/Send to Digital Paper.app"
+    let exe = std.sys.Process.self_path() catch { _ => fail paper.problem("cannot locate dpt executable") }
+    let command = std.sys.argv_command(["/usr/bin/osacompile", "-o", dst.clone(), "-e", script(a, exe)])
+    let _ = std.sys.Process.run(command) catch { _ => fail paper.problem("osacompile failed") }
+    paper.say("Installed $dst\n")?
+}

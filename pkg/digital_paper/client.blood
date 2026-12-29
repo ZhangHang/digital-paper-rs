@@ -1,0 +1,52 @@
+namespace paper
+
+@derive(Show)
+pub struct Error { pub message: str, pub status: i64 = 0 }
+
+pub struct Response {
+    pub status: i64
+    pub headers: str = ""
+    pub body: Vec<u8> = []
+}
+
+pub service Http {
+    fn send(method: str, url: str, cookie: str, body: [u8], filename: str, timeout: i64) -> Response fails { Error }
+    fn download(url: str, cookie: str, output: std.os.BorrowedFd, timeout: i64) -> i64 fails { Error }
+}
+
+priv fn exchange(h: native.Handle, method: str, url: str, cookie: str, body: [u8], filename: str, timeout: i64, output_fd: i32 = -1) -> Response needs { native.C } fails { Error } {
+    let n = 0u64
+    let m = 0u64
+    let status = provide { std.mem.Arena } {
+        try {
+            native.C.send(h, std.ffi.CStr.from_str(method)?, std.ffi.CStr.from_str(url)?, std.ffi.CStr.from_str(cookie)?, body, std.ffi.CStr.from_str(filename)?, timeout, output_fd, mut n, mut m)
+        } catch { _ => fail Error { message: "invalid HTTP parameter" } }
+    }
+    // libcurl reports CURLE_WRITE_ERROR if the staging file cannot accept a chunk.
+    if output_fd >= 0 && status == -23 { fail problem("failed to write download") }
+    if status < 1 { fail Error { message: "transport unreachable (curl ${0 - status})", status } }
+    if output_fd >= 0 { return Response { status } }
+    let payload = Vec.filled<u8>(n, 0)
+    let headers = Vec.filled<u8>(m, 0)
+    native.C.copy(h, mut payload, mut headers)
+    Response { status, headers: std.text.from_utf8(headers) ?? "", body: move payload }
+}
+
+priv fn cleanup(handle: Option<native.Handle>) needs { native.C } {
+    if handle is .Some(h) { native.C.close(h) }
+}
+
+priv fn init_http() -> Option<native.Handle> needs { native.C } { native.C.open() }
+
+pub layer Curl(): Http needs { native.C } {
+    let handle: Option<native.Handle> = init_http()
+    defer cleanup(handle)
+    fn send(method: str, url: str, cookie: str, body: [u8], filename: str, timeout: i64) -> Response fails { Error } {
+        let .Some(h) = handle else { fail Error { message: "cannot initialize HTTP" } }
+        exchange(h, method, url, cookie, body, filename, timeout)?
+    }
+    fn download(url: str, cookie: str, output: std.os.BorrowedFd, timeout: i64) -> i64 fails { Error } {
+        let .Some(h) = handle else { fail problem("cannot initialize HTTP") }
+        exchange(h, "GET", url, cookie, "", "", timeout, output.raw_fd())?.status
+    }
+}

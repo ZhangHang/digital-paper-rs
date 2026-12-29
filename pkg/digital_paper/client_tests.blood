@@ -1,0 +1,49 @@
+namespace paper
+
+priv layer Reader: Http {
+    fn download(url: str, cookie: str, output: std.os.BorrowedFd, timeout: i64) -> i64 fails { Error } {
+        fail problem("unexpected download")
+    }
+    fn send(method: str, url: str, cookie: str, body: [u8], filename: str, timeout: i64) -> Response fails { Error } {
+        if method != "GET" { fail problem("unexpected mutation") }
+        let text = match url {
+            "http://reader:8080/register/information" => "{\"modelName\":\"DPT-RP1\",\"serialNumber\":\"TEST\"}",
+            "http://reader:8080/api_version" => "{\"value\":\"2\"}",
+            "https://reader:8443/system/status/battery" => "{\"level\":\"75\",\"plugged\":\"usb\"}",
+            "https://reader:8443/system/status/storage" => "{\"total\":4096,\"free\":1024}",
+            "https://reader:8443/system/status/firmware_version" => "{\"value\":\"1.2\"}",
+            "https://reader:8443/system/configs/owner" => "{\"value\":\"owner\"}",
+            "https://reader:8443/system/configs/wifi" => "{\"value\":\"on\"}",
+            "https://reader:8443/ping" => "{}",
+            _ => fail problem("unexpected request"),
+        }
+        Response { status: 200, body: std.bytes.of_str(text) }
+    }
+}
+
+test "device metadata works with a replaceable HTTP service" {
+    provide { Reader, native.C, std.sys.Clock.Fixed } {
+        let device = probe_address("reader")?
+        assert device.serial == "TEST" && device.name == "DPT-RP1"
+        assert api_version("reader")? == "2"
+        let client = Client { addr: "reader", credentials: Credentials { id: "", pem: "" }, cookie: "test" }
+        let status = client.status()?
+        assert status.storage.freeBytes == .Some(1024)
+        assert status.battery.levelPercent == .Some(75) && status.battery.charging
+        assert status.owner == .Some("owner") && status.wifiEnabled && client.ping()?
+    }
+}
+
+test "entry fields preserve nulls and numerical or string sizes" {
+    let v = entry(parse("{\"entry_path\":\"Document/x\",\"entry_type\":\"document\"}")?)?
+    assert std.json.encode(v) == "{\"entryType\":\"document\",\"modifiedAt\":null,\"name\":\"x\",\"path\":\"Document/x\",\"size\":null}"
+    assert entry(parse("{\"entry_path\":\"Document/x\",\"file_size\":456}")?)?.size == .Some(456)
+    assert entry(parse("{\"entry_path\":\"Document/x\",\"file_size\":\"456\"}")?)?.size == .Some(456)
+}
+
+test "reject invalid inventory and mismatched registration" {
+    assert (try items(parse("{}")?, "entry_list")).is_err()
+    assert (try items(parse("{\"entry_list\":null}")?, "entry_list")).is_err()
+    let r = Response { status: 200, body: std.bytes.of_str("{\"model_name\":\"unrelated\"}") }
+    assert (try identify("reader", r)).is_err()
+}

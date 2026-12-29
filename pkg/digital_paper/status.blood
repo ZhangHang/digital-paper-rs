@@ -1,0 +1,74 @@
+namespace paper
+
+@derive(std.Json, Copy)
+pub struct BatteryStatus { pub levelPercent: Option<u8>, pub charging: bool }
+@derive(std.Json, Copy)
+pub struct StorageStatus { pub totalBytes: Option<u64>, pub freeBytes: Option<u64> }
+@derive(std.Json)
+pub struct DeviceStatus {
+    pub battery: BatteryStatus
+    pub storage: StorageStatus
+    pub firmwareVersion: Option<str>
+    pub owner: Option<str>
+    pub wifiEnabled: bool
+}
+
+priv fn optional_string(v: std.json.Value, key: str) -> Option<str> {
+    let .Some(value) = v.get_view(key) else { return .None }
+    value.as_str()
+}
+
+priv fn optional_num(v: std.json.Value, key: str) -> Option<u64> {
+    let .Some(value) = v.get_view(key) else { return .None }
+    value.as_u64()
+}
+
+priv fn battery_status(v: std.json.Value) -> BatteryStatus {
+    let n = optional_num(v, "remain") ?? (std.num.parse_u64(field(v, "level")) ?? 256)
+    let level: Option<u8> = if n <= 255 { .Some(n.to_u8()) } else { .None }
+    let status = field(v, "status")
+    BatteryStatus { levelPercent: level, charging: status == "charge" || status == "full" || field(v, "plugged") == "usb" }
+}
+
+pub fn Client.status(mut c: Client) -> DeviceStatus needs { Http, native.C, std.sys.Clock } fails { Error } {
+    let battery = battery_status(c.json("GET", "/system/status/battery")?)
+    let disk = c.json("GET", "/system/status/storage")?
+    let storage = StorageStatus { totalBytes: optional_num(disk, "total"), freeBytes: optional_num(disk, "free") }
+    let fw = optional_string(c.json("GET", "/system/status/firmware_version")?, "value")
+    let owner = optional_string(c.config("owner")?, "value")
+    let wifi = field(c.config("wifi")?, "value") == "on"
+    DeviceStatus { battery, storage, firmwareVersion: fw, owner, wifiEnabled: wifi }
+}
+
+pub fn Client.config(mut c: Client, key: str) -> std.json.Value needs { Http, native.C, std.sys.Clock } fails { Error } {
+    c.json("GET", "/system/configs/${component(key)}")?
+}
+
+pub fn Client.set_value(mut c: Client, key: str, value: std.json.Value) needs { Http, native.C, std.sys.Clock } fails { Error } {
+    let _ = c.json("PUT", "/system/configs/${component(key)}", value.encode())?
+}
+
+pub fn Client.toggle_wifi(mut c: Client, enabled: bool) needs { Http, native.C, std.sys.Clock } fails { Error } {
+    let value = if enabled { "on" } else { "off" }
+    let _ = c.json("PUT", "/system/configs/wifi", "{\"value\":\"$value\"}")?
+}
+
+pub fn Client.screenshot(mut c: Client) -> Vec<u8> needs { Http, native.C, std.sys.Clock } fails { Error } {
+    c.request("GET", "/system/controls/screen_shot2?query=jpeg", "")?
+}
+
+pub fn Client.mac_address(mut c: Client) -> str needs { Http, native.C, std.sys.Clock } fails { Error } {
+    required(c.json("GET", "/system/status/mac_address")?, "value")?
+}
+
+pub fn Client.ping(c: Client) -> bool needs { Http } fails { Error } {
+    let r = Http.send("GET", "https://${c.addr}:8443/ping", c.cookie, "", "", 30000)?
+    r.status >= 200 && r.status < 300
+}
+
+pub fn api_version(addr: str) -> str needs { Http } fails { Error } {
+    if !valid_host(addr) { fail problem("invalid reader address") }
+    let response = Http.send("GET", "http://$addr:8080/api_version", "", "", "", 10000)?
+    ensure(response.status)?
+    required(parse(response.body)?, "value")?
+}

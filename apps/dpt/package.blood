@@ -1,0 +1,6 @@
+Package {
+    name: "dpt"
+    entry: "dpt.main"
+    ffi: Ffi { symbols: ["dp_*"] }
+    deps: [Dep { name: "paper", allow_ffi: true }, Dep { name: "native", allow_ffi: true }]
+}

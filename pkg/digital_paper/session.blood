@@ -1,0 +1,117 @@
+namespace paper
+
+pub struct Credentials { pub id: str, pub pem: str }
+pub struct Client {
+    pub addr: str
+    priv credentials: Credentials
+    priv cookie: str
+}
+
+pub fn credentials(id_path: str, key_path: str) -> Credentials needs { std.sys.Fs } fails { Error } {
+    Credentials { id: read_text(id_path)?.trim(), pem: read_text(key_path)?.trim() }
+}
+
+priv fn from_dir(path: str) -> Credentials needs { std.sys.Fs } fails { Error } {
+    credentials("$path/deviceid.dat", "$path/privatekey.dat")?
+}
+
+priv fn sony_keys(dir: str) -> Option<Credentials> needs { std.sys.Fs } {
+    if (try from_dir(dir)) is .Ok(pair) { return .Some(pair.clone()) }
+    for entry in (std.sys.Fs.list(dir) ?? []) {
+        if entry.kind == .Dir {
+            if sony_keys("$dir/${entry.name}") is .Some(pair) { return .Some(pair.clone()) }
+        }
+    }
+    .None
+}
+
+pub fn cookie(headers: str) -> str fails { Error } {
+    for line in headers.lines() {
+        if std.text.ascii_lower_str(line).starts_with("set-cookie:") {
+            let value = line[11..].trim()
+            let first = value.split(";").get(0) ?? ""
+            if first.starts_with("Credentials=") && first.len() > 12 && !first.contains("\r") {
+                return first.clone()
+            }
+        }
+    }
+    fail problem("authentication failed: missing Credentials cookie")
+}
+
+pub fn ensure(status: i64) fails { Error } {
+    if status >= 200 && status < 300 { return }
+    let message = match status {
+        401 | 403 => "authentication failed",
+        404 => "device not found",
+        409 => "conflict detected",
+        _ => "HTTP $status",
+    }
+    fail Error { message, status }
+}
+
+priv fn login(addr: str, pair: Credentials) -> str needs { Http, native.C } fails { Error } {
+    let nonce = Http.send("GET", "https://$addr:8443/auth/nonce/${component(pair.id)}", "", "", "", 30000)?
+    ensure(nonce.status)?
+    let challenge = required(parse(nonce.body)?, "nonce")?
+    let sig = Vec.filled<u8>(1024, 0)
+    let n = native.C.sign(pair.pem, challenge, mut sig)
+    if n < 1 { fail problem("cannot sign nonce with private key") }
+    let signed = base64(sig[0..n.to_u64()])
+    let body = "{\"client_id\":${encode(pair.id)},\"nonce_signed\":${encode(signed)}}"
+    let auth = Http.send("PUT", "https://$addr:8443/auth", "", body, "", 30000)?
+    ensure(auth.status)?
+    cookie(auth.headers)?
+}
+
+priv fn authenticate(addr: str, pair: Credentials) -> str needs { Http, native.C, std.sys.Clock } fails { Error } {
+    for _ in 0..2 {
+        try { return login(addr, pair)? } catch {
+            e => {
+                if e.status == 404 || e.status == 409 { fail e }
+                std.sys.Clock.sleep(std.time.millis(250))
+            }
+        }
+    }
+    login(addr, pair)?
+}
+
+pub fn connect(addr: str, override_keys: Option<Credentials>) -> Client needs { Http, native.C, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Error } {
+    if !valid_host(addr) { fail problem("invalid reader address") }
+    if override_keys is .Some(pair) {
+        return Client { addr: addr.clone(), credentials: pair.clone(), cookie: authenticate(addr, pair)? }
+    }
+    let candidates: Vec<Credentials> = []
+    if (try from_dir(config_dir())) is .Ok(pair) { candidates.push(pair.clone()) }
+    let home = std.sys.Env.var("HOME") ?? "."
+    if sony_keys("$home/Library/Application Support/Sony Corporation/Digital Paper App") is .Some(pair) {
+        if candidates.is_empty() || candidates[0].id != pair.id || candidates[0].pem != pair.pem {
+            candidates.push(pair.clone())
+        }
+    }
+    if candidates.is_empty() { fail problem("pairing required") }
+    let last = problem("authentication failed")
+    for pair in candidates {
+        try {
+            let token = authenticate(addr, pair)?
+            return Client { addr: addr.clone(), credentials: pair.clone(), cookie: token }
+        } catch { e => last = e }
+    }
+    fail last
+}
+
+pub fn Client.request(mut c: Client, method: str, path: str, body: [u8], filename: str = "") -> Vec<u8> needs { Http, native.C, std.sys.Clock } fails { Error } {
+    let url = "https://${c.addr}:8443$path"
+    let response = Http.send(method, url, c.cookie, body, filename, 30000)?
+    if filename == "" && (response.status == 401 || response.status == 403) {
+        c.cookie = authenticate(c.addr, c.credentials)?
+        response = Http.send(method, url, c.cookie, body, filename, 30000)?
+    }
+    ensure(response.status)?
+    move response.body
+}
+
+pub fn Client.json(mut c: Client, method: str, path: str, body: str = "") -> std.json.Value needs { Http, native.C, std.sys.Clock } fails { Error } {
+    let bytes = c.request(method, path, body)?
+    if bytes.is_empty() && method == "PUT" { return parse("{}")? }
+    parse(bytes)?
+}

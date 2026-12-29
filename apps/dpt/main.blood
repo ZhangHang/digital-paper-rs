@@ -1,0 +1,95 @@
+namespace dpt
+
+priv fn show(value: std.json.Value) needs { std.sys.Stdio } fails { paper.Error } {
+    paper.say("${paper.pretty(value.encode())?}\n")?
+}
+
+priv fn print_entries<T: std.Json>(entries: Vec<T>) needs { std.sys.Stdio } fails { paper.Error } {
+    for item in entries { paper.say("${std.json.encode_pretty(item)}\n")? }
+}
+
+priv fn execute(a: Args, device: paper.Device, keys: Option<paper.Credentials>) needs { std.sys.Host, native.C, paper.Http } fails { paper.Error } {
+    let cmd = a.command
+    let first = a.values.get(0) ?? ""
+    if cmd == "register" {
+        let pending = paper.begin_pair(device.addr)?
+        let pin = paper.prompt("Please enter the PIN shown on the reader: ")?
+        let _ = paper.finish_pair(pending, pin)?
+        paper.remember(device.addr)?
+        return
+    }
+    let client = paper.connect(device.addr, keys)?
+    if (try paper.remember(device.addr)) is .Err(_) && !a.quiet {
+        std.sys.Stdio.eprintln("warning: cannot save reader address")
+    }
+    let path = paper.rooted(first)
+    let second = a.values.get(1) ?? ""
+    match cmd {
+        "document-info" if !a.values.is_empty() => show(client.resolve(path)?)?,
+        "list-documents" | "list-folders" | "document-info" => {
+            for entry in client.entries()? {
+                if cmd == "list-documents" && entry.entryType != "document" { continue }
+                if cmd == "list-folders" && entry.entryType != "folder" { continue }
+                paper.say("${std.json.encode_pretty(entry)}\n")?
+            }
+        },
+        "upload" => client.upload(first, paper.rooted(a.values.get(1) ?? paper.basename(first)))?,
+        "download" => client.download(path, second)?,
+        "new-folder" => { let _ = client.folder(path)? },
+        "delete" | "delete-folder" => client.delete(path)?,
+        "move-document" | "copy-document" => client.relocate(path, paper.rooted(second), cmd == "copy-document")?,
+        "list-templates" => show(client.json("GET", paper.TEMPLATES)?)?,
+        "upload-template" => client.upload_template(first, a.values.get(1) ?? paper.basename(first))?,
+        "delete-template" => client.delete_template(first)?,
+        "wifi" => show(client.config("wifi")?)?,
+        "wifi-list" | "wifi-scan" => print_entries(client.wifi_list(cmd == "wifi-scan")?)?,
+        "wifi-add" | "wifi-del" => client.wifi_change(paper.read_text(first)?, cmd == "wifi-del")?,
+        "wifi-enable" | "wifi-disable" => client.toggle_wifi(cmd == "wifi-enable")?,
+        "get-configuration" => paper.write(first, paper.pretty(client.config("")?.encode())?)?,
+        "set-configuration" => client.set_config(paper.parse(paper.read(first)?)?)?,
+        "display-document" => client.display(path, a.page)?,
+        "update-firmware" => client.update_firmware(first)?,
+        "screenshot" => paper.write(first, client.screenshot()?)?,
+        "sync" => {
+            let root = paper.rooted(a.values.get(1) ?? "Document")
+            let result = client.sync(first, root, a.yes)?
+            paper.say("${paper.pretty(result)?}\n")?
+        },
+        _ => fail paper.problem("unknown command"),
+    }
+}
+
+priv fn device_keys(a: Args) -> Option<paper.Credentials> needs { std.sys.Fs } fails { paper.Error } {
+    if a.id.is_empty() { return .None }
+    .Some(paper.credentials(a.id, a.key)?)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = parse(std.os.args()) catch {
+            e => { std.sys.Stdio.eprintln(e.message); return 2 }
+        }
+        try {
+            if args.help {
+                paper.say(help(args.command))?
+            } else if args.command == "help" {
+                let name = args.values.get(0) ?? ""
+                let text = if name == "" { help("") } else { "Usage: dpt $name" }
+                paper.say("$text\n")?
+            } else if args.id.is_empty() != args.key.is_empty() {
+                fail paper.problem("--client-id and --key must be supplied together")
+            } else if args.command == "install-print-service" {
+                install(args)?
+            } else {
+                let keys = device_keys(args)?
+                provide { native.C, paper.Curl } {
+                    let device = if args.addr == "" {
+                        provide { std.tasks.PoolTasks } { paper.select(args.serial)? }
+                    } else { paper.probe_address(args.addr)? }
+                    execute(args, device, keys)?
+                }
+            }
+            0
+        } catch { e => { std.sys.Stdio.eprintln("Error: ${e.message}"); 1 } }
+    }
+}

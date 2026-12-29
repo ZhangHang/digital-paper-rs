@@ -1,0 +1,172 @@
+namespace paper
+
+@derive(std.Json)
+pub struct Entry {
+    pub entryType: str
+    pub modifiedAt: Option<str>
+    pub name: str
+    pub path: str
+    pub size: Option<u64>
+}
+
+priv fn entry(v: std.json.Value) -> Entry fails { Error } {
+    let path = required(v, "entry_path")?
+    let kind = match field(v, "entry_type") {
+        "document" => "document",
+        "folder" => "folder",
+        _ => "unknown",
+    }
+    let size: Option<u64> = .None
+    if v.get_view("file_size") is .Some(s) {
+        size = s.as_u64()
+        if size.is_none() {
+            let raw = s.as_str() ?? ""
+            let n = std.num.parse_u64(raw) ?? std.u64.MAX
+            if n != std.u64.MAX { size = .Some(n) }
+        }
+    }
+    let modified: Option<str> = .None
+    if v.get_view("modified_date") is .Some(t) { modified = t.as_str() }
+    Entry { entryType: kind, modifiedAt: modified, name: basename(path), path, size }
+}
+
+pub fn Client.resolve(mut c: Client, path: str) -> std.json.Value needs { Http, native.C, std.sys.Clock } fails { Error } {
+    c.json("GET", "/resolve/entry/path/${quote_plus(path)}")?
+}
+
+priv fn Client.lookup(mut c: Client, path: str) -> Option<std.json.Value> needs { Http, native.C, std.sys.Clock } fails { Error } {
+    try { .Some(c.resolve(path)?) } catch {
+        Error { status: 404, .. } => .None,
+        _ => ?,
+    }
+}
+
+priv fn count(v: std.json.Value, fallback: u64) -> u64 fails { Error } {
+    let .Some(n) = v.get_view("count") else { return fallback }
+    let .Some(total) = n.as_u64() else { fail problem("invalid inventory count") }
+    total
+}
+
+priv fn walk(mut c: Client, node: std.json.Value, mut seen: Set<str>, mut result: Vec<Entry>) needs { Http, native.C, std.sys.Clock } fails { Error } {
+    let id = required(node, "entry_id")?
+    if !seen.insert(id.clone()) { fail problem("duplicate entry in recursive inventory") }
+    result.push(entry(node)?)
+    if field(node, "entry_type") != "folder" { return }
+    let response = c.json("GET", "/folders/${component(id)}/entries2")?
+    let children = items(response, "entry_list")?
+    if count(response, children.len())? != children.len() { fail problem("incomplete folder inventory") }
+    for child in children { walk(mut c, child, mut seen, mut result)? }
+}
+
+pub fn Client.entries(mut c: Client) -> Vec<Entry> needs { Http, native.C, std.sys.Clock } fails { Error } {
+    let response = c.json("GET", "/documents2?entry_type=all&fields=entry_path,entry_type,modified_date,file_size")?
+    let list = items(response, "entry_list")?
+    let out: Vec<Entry> = []
+    if count(response, list.len())? != list.len() {
+        let root = c.resolve("Document")?
+        let seen = Set.new<str>()
+        walk(mut c, root, mut seen, mut out)?
+    } else {
+        out.reserve(list.len())
+        for v in list { out.push(entry(v)?) }
+    }
+    out
+}
+
+pub fn Client.folder(mut c: Client, path: str) -> str needs { Http, native.C, std.sys.Clock } fails { Error } {
+    if c.lookup(path)? is .Some(obj) {
+        if field(obj, "entry_type") != "folder" { fail problem("$path is not a folder") }
+        return required(obj, "entry_id")?
+    }
+    let parent = std.path.parent(path) ?? ""
+    if parent == "" || parent == path { fail problem("missing root folder") }
+    let id = c.folder(parent)?
+    let body = "{\"folder_name\":${encode(basename(path))},\"parent_folder_id\":${encode(id)}}"
+    let _ = c.json("POST", "/folders2", body)?
+    required(c.resolve(path)?, "entry_id")?
+}
+
+pub fn Client.upload(mut c: Client, local: str, dst: str) needs { Http, native.C, std.sys.Clock, std.sys.Fs } fails { Error } {
+    let bytes = read(local)?
+    let path = dst.clone()
+    let target = c.lookup(path)?
+    if target is .Some(obj) {
+        if field(obj, "entry_type") == "folder" {
+            path = "$dst/${basename(local)}"
+            target = c.lookup(path)?
+        }
+    }
+    let name = basename(path)
+    let id = if target is .Some(obj) {
+        if field(obj, "entry_type") != "document" { fail problem("invalid upload target") }
+        required(obj, "entry_id")?
+    } else {
+        let parent = c.folder(std.path.parent(path) ?? "Document")?
+        let body = "{\"file_name\":${encode(name)},\"parent_folder_id\":${encode(parent)},\"document_source\":\"\"}"
+        required(c.json("POST", "/documents2", body)?, "document_id")?
+    }
+    let _ = c.request("PUT", "/documents/${component(id)}/file", bytes, name)?
+}
+
+pub fn Client.download(mut c: Client, src: str, dst: str) needs { Http, native.C, std.sys.Clock, std.sys.Fs } fails { Error } {
+    let obj = c.resolve(src)?
+    if field(obj, "entry_type") != "document" { fail problem("download target is not document") }
+    let id = required(obj, "entry_id")?
+    let url = "https://${c.addr}:8443/documents/${component(id)}/file"
+    let path = dst.clone()
+    if (try std.sys.Fs.stat(dst)) is .Ok(s) {
+        if s.kind == .Dir { path = std.path.join(dst, basename(src)) }
+    }
+    mkdir(std.path.parent(path) ?? "")?
+    // Each attempt gets its own staging file, including retries after an expired session.
+    for attempt in 0..2 {
+        let file = std.sys.AtomicFile.create(path, 0o600) catch { _ => fail problem("cannot create $path") }
+        try {
+            ensure(Http.download(url, c.cookie, file.borrow_fd(), 30000)?)?
+        } catch {
+            e => {
+                std.sys.AtomicFile.abort(move file)
+                if attempt != 0 || (e.status != 401 && e.status != 403) { fail e }
+                c.cookie = authenticate(c.addr, c.credentials)?
+                continue
+            }
+        }
+        std.sys.AtomicFile.commit(move file) catch { _ => fail problem("failed to replace $path") }
+        return
+    }
+}
+
+priv fn endpoint(obj: std.json.Value) -> str fails { Error } {
+    let id = component(required(obj, "entry_id")?)
+    match required(obj, "entry_type")? {
+        "document" => "/documents/$id",
+        "folder" => "/folders/$id",
+        _ => fail problem("unknown entry type"),
+    }
+}
+
+pub fn Client.delete(mut c: Client, path: str) needs { Http, native.C, std.sys.Clock } fails { Error } {
+    let target = endpoint(c.resolve(path)?)?
+    let _ = c.request("DELETE", target, "")?
+}
+
+pub fn Client.relocate(mut c: Client, src: str, dst: str, copy: bool) needs { Http, native.C, std.sys.Clock } fails { Error } {
+    let obj = c.resolve(src)?
+    let dest = c.lookup(dst)?
+    let folder = if dest is .Some(o) { field(o, "entry_type") == "folder" } else { false }
+    let parent = if folder { dst.clone() } else { std.path.parent(dst) ?? "Document" }
+    let id = if copy && dest.is_none() { c.folder(parent)? } else { required(c.resolve(parent)?, "entry_id")? }
+    let body = "{\"parent_folder_id\":${encode(id)}"
+    if !folder {
+        let key = if !copy && field(obj, "entry_type") == "folder" { "folder_name" } else { "file_name" }
+        body.push(",\"$key\":${encode(basename(dst))}")
+    }
+    body.push("}")
+    let path = endpoint(obj)?
+    if copy {
+        if !path.starts_with("/documents/") { fail problem("cannot copy a folder") }
+        let _ = c.json("POST", "$path/copy", body)?
+    } else {
+        let _ = c.json("PUT", path, body)?
+    }
+}

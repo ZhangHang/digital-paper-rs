@@ -1,0 +1,19 @@
+namespace native
+
+@repr(transparent)
+pub struct Handle { priv raw: u64 }
+
+pub shareable extern service C {
+    fn open() -> Option<Handle> = "dp_open"
+    fn close(h: Handle) = "dp_close"
+    fn send(h: Handle, method: std.ffi.CStr, url: std.ffi.CStr, cookie: std.ffi.CStr, body: [u8], filename: std.ffi.CStr, timeout: i64, output_fd: i32, mut size: u64, mut header_size: u64) -> i64 = "dp_send"
+    fn copy(h: Handle, mut body: [u8], mut headers: [u8]) = "dp_copy"
+    fn interfaces(mut pairs: [u32]) -> u64 = "dp_interfaces"
+    fn equal(a: [u8], b: [u8]) -> i32 = "dp_equal"
+    fn mac(key: [u8], data: [u8], mut out: [u8]) -> i32 = "dp_mac"
+    fn derive(secret: [u8], salt: [u8], rounds: i32, mut out: [u8]) -> i32 = "dp_derive"
+    fn group14(peer: [u8], mut public_key: [u8], mut shared: [u8]) -> i32 = "dp_group14"
+    fn aes(encrypt: i32, key: [u8], iv: [u8], data: [u8], mut out: [u8]) -> i32 = "dp_aes"
+    fn keypair(mut secret: [u8], mut public_key: [u8], mut n: u64, mut m: u64) -> i32 = "dp_keypair"
+    fn sign(pem: [u8], message: [u8], mut out: [u8]) -> i32 = "dp_sign"
+}
