@@ -67,6 +67,7 @@ pub fn Client.entries(mut c: Client) -> Vec<Entry> needs { Http, native.C, std.s
         let seen = Set.new<str>()
         walk(mut c, root, mut seen, mut out)?
     } else {
+        out.reserve(list.len())
         for v in list { out.push(entry(v)?) }
     }
     out
@@ -111,13 +112,28 @@ pub fn Client.download(mut c: Client, src: str, dst: str) needs { Http, native.C
     let obj = c.resolve(src)?
     if field(obj, "entry_type") != "document" { fail problem("download target is not document") }
     let id = required(obj, "entry_id")?
-    let bytes = c.request("GET", "/documents/${component(id)}/file", "")?
+    let url = "https://${c.addr}:8443/documents/${component(id)}/file"
     let path = dst.clone()
     if (try std.sys.Fs.stat(dst)) is .Ok(s) {
         if s.kind == .Dir { path = std.path.join(dst, basename(src)) }
     }
     mkdir(std.path.parent(path) ?? "")?
-    write(path, bytes)?
+    // Each attempt gets its own staging file, including retries after an expired session.
+    for attempt in 0..2 {
+        let file = std.sys.AtomicFile.create(path, 0o600) catch { _ => fail problem("cannot create $path") }
+        try {
+            ensure(Http.download(url, c.cookie, file.borrow_fd(), 30000)?)?
+        } catch {
+            e => {
+                std.sys.AtomicFile.abort(move file)
+                if attempt != 0 || (e.status != 401 && e.status != 403) { fail e }
+                c.cookie = authenticate(c.addr, c.credentials)?
+                continue
+            }
+        }
+        std.sys.AtomicFile.commit(move file) catch { _ => fail problem("failed to replace $path") }
+        return
+    }
 }
 
 priv fn endpoint(obj: std.json.Value) -> str fails { Error } {

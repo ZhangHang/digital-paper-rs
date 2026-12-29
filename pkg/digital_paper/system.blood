@@ -66,7 +66,8 @@ pub fn Client.upload_template(mut c: Client, file: str, name: str) needs { Http,
 }
 
 pub fn Client.delete_template(mut c: Client, name: str) needs { Http, native.C, std.sys.Clock } fails { Error } {
-    for v in items(c.json("GET", TEMPLATES)?, "template_list")? {
+    let data = c.json("GET", TEMPLATES)?
+    for v in items(data, "template_list")? {
         if field(v, "template_name") == name {
             let id = required(v, "note_template_id")?
             let _ = c.request("DELETE", "$TEMPLATES/${component(id)}", "")?

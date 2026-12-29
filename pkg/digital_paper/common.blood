@@ -52,12 +52,10 @@ pub fn required(v: std.json.Value, key: str) -> str fails { Error } {
     s
 }
 
-pub fn items(v: std.json.Value, key: str) -> Vec<std.json.Value> fails { Error } {
+pub fn items(v: std.json.Value, key: str) -> [std.json.Value] fails { Error } {
     let .Some(xs) = v.get_view(key) else { fail problem("missing $key") }
     let .List { items: values } = xs else { fail problem("expected array for $key") }
-    let out: Vec<std.json.Value> = []
-    for i in 0..values.len() { out.push(values.get(i).clone()) }
-    out
+    values.view_of()
 }
 
 pub fn encode(s: str) -> str { std.json.encode(s) }

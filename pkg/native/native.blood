@@ -6,7 +6,7 @@ pub struct Handle { priv raw: u64 }
 pub shareable extern service C {
     fn open() -> Option<Handle> = "dp_open"
     fn close(h: Handle) = "dp_close"
-    fn send(h: Handle, method: std.ffi.CStr, url: std.ffi.CStr, cookie: std.ffi.CStr, body: [u8], filename: std.ffi.CStr, timeout: i64, mut size: u64, mut header_size: u64) -> i64 = "dp_send"
+    fn send(h: Handle, method: std.ffi.CStr, url: std.ffi.CStr, cookie: std.ffi.CStr, body: [u8], filename: std.ffi.CStr, timeout: i64, output_fd: i32, mut size: u64, mut header_size: u64) -> i64 = "dp_send"
     fn copy(h: Handle, mut body: [u8], mut headers: [u8]) = "dp_copy"
     fn interfaces(mut pairs: [u32]) -> u64 = "dp_interfaces"
     fn equal(a: [u8], b: [u8]) -> i32 = "dp_equal"

@@ -1,6 +1,9 @@
 namespace paper
 
 priv layer Reader: Http {
+    fn download(url: str, cookie: str, output: std.os.BorrowedFd, timeout: i64) -> i64 fails { Error } {
+        fail problem("unexpected download")
+    }
     fn send(method: str, url: str, cookie: str, body: [u8], filename: str, timeout: i64) -> Response fails { Error } {
         if method != "GET" { fail problem("unexpected mutation") }
         let text = match url {

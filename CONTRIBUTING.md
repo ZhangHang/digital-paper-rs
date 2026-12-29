@@ -8,6 +8,7 @@ Follow [the build instructions](README.md#build-on-apple-silicon), then run the 
 
 ```sh
 make check test build release
+make standalone
 make run-cli ARGS="--help"
 ```
 
@@ -27,7 +28,9 @@ The fixture binds only to `127.0.0.1` on ports 8080 and 8443. It creates tempora
 
 ## Compare with Rust
 
-Install Rust stable with Cargo and fetch enough Git history to include commit `516fbfb`. Run `make compare PYTHON=.venv/bin/python`. The target exports that commit under `target/reference`, builds with its original lockfile, checks interoperability, then runs [the benchmark](COMPARISON.md). Raw samples go to `target/blood/comparison.json`. No checkout switch or live reader is needed.
+Install Rust stable with Cargo and fetch enough Git history to include Rust commit `516fbfb` and the initial Blood port at `0bd2c22`. Run `make compare PYTHON=.venv/bin/python`. The target exports both commits under `target/reference`, builds Rust with its original lockfile, checks both current Blood builds against Rust, then runs [the benchmark](COMPARISON.md). Raw samples, TLS negotiation results and macOS memory measurements go to `target/blood/comparison.json`. No checkout switch or live reader is needed.
+
+The standalone target stages the current source with [a separate native package manifest](tools/standalone/package.blood) to keep static archives out of regular builds. Keep its C sources and exported symbols in sync with `pkg/native/package.blood`. On a curl update, verify the archive digest against an independent source such as the [Homebrew formula](https://formulae.brew.sh/api/formula/curl.json) before updating the pin in the Makefile.
 
 ## Hardware
 

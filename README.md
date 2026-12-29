@@ -18,7 +18,16 @@ target/blood/release/dpt --help
 
 `make bootstrap` downloads the tagged upstream installer and installs the checksum-verified compiler under `target/blood-sdk`. It leaves your default compiler and shell configuration alone. Skip it if Blood 0.0.26 is on PATH. Override the executable with `make BLOOD=/path/to/blood release`. Development builds go to `target/blood/dpt`.
 
-The executable dynamically links libcurl and libcrypto. Keep the compatible OpenSSL library installed. The local Homebrew library targets macOS 27, which triggers a linker warning against Blood’s macOS 15 deployment target. Older macOS releases and other platforms remain unverified.
+Choose a release build based on how you use the CLI.
+
+| Command | Executable | Dependencies |
+| --- | --- | --- |
+| `make standalone` | `target/blood/standalone/dpt` | Faster PDF transfers in the [loopback comparison](COMPARISON.md). Links curl and OpenSSL statically. |
+| `make release` | `target/blood/release/dpt` | Smaller executable. Uses macOS libcurl and requires a compatible Homebrew libcrypto at runtime. |
+
+The first standalone build downloads the [curl 8.24.0 source archive](https://curl.se/download/curl-8.24.0.tar.bz2), checks its SHA-256 digest and builds the HTTP and HTTPS protocols under `target/blood`. It links the installed Homebrew OpenSSL archives. Keep the two license files next to the standalone executable when distributing it. Rebuild to pick up library updates. Neither build changes the system curl installation.
+
+The tested Homebrew OpenSSL targets macOS 27, which triggers linker warnings against Blood’s macOS 15 deployment target. The standalone build saves the complete diagnostics in `target/blood/standalone/link.log`. Older macOS releases and other platforms remain unverified.
 
 ## First connection
 
@@ -43,6 +52,8 @@ The client also searches the Sony Digital Paper App support directory. Pair a ne
 `dpt sync <local-folder> [remote-folder]` uses a bidirectional PDF checkpoint at `<local-folder>/.sync`. The remote default is `Document`. Use an existing local directory and specify a dedicated remote directory. Deletions can propagate either way. Keep backups.
 
 Sync requires a complete reader inventory with a matching count. It ignores non-PDF entries and rejects invalid paths, symlinks inside the local folder and unreadable checkpoints before applying a plan. Answering no cancels before folder creation, clock updates or transfers. `--yes` before `sync` skips the prompt. A successful sync replaces the checkpoint after refreshing both inventories. First-time overlaps are reported as conflicts. When both versions changed since a checkpoint, the newer timestamp wins, with local winning ties.
+
+Both `download` and `sync` stream PDFs to a private temporary file beside the destination. A completed transfer replaces the destination atomically. A failed request discards its staging file. Sync reuses the authenticated connection across transfers while the reader keeps it open.
 
 ## Source and tests
 

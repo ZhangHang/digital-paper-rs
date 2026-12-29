@@ -8,6 +8,7 @@ import ssl
 import subprocess
 import tempfile
 import threading
+import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote_plus
@@ -32,11 +33,15 @@ class Reader:
         self.home = home
         self.env = dict(os.environ, DPT_CONFIG_DIR=str(home), HOME=str(home))
         self.requests = []
+        self.https = []
+        self.pdf = PDF
         self.entries = [entry("Document", "root", "folder"), entry(DOC)]
         self.expire = 0
         self.count = None
         self.uploads = {}
         self.fail = {}
+        self.expire_download = 0
+        self.truncate_download = False
         self.pin = None
         self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         self.client = self.key.public_key()
@@ -63,6 +68,9 @@ class Reader:
 
     def route(self, request):
         method, path = request.command, request.path.partition("?")[0]
+        if isinstance(request.connection, ssl.SSLSocket):
+            self.https.append((path, time.perf_counter_ns(), request.client_address,
+                               request.connection.version(), request.connection.cipher()[0]))
         data = request.rfile.read(int(request.headers.get("Content-Length", "0")))
         body = json.loads(data) if data and request.headers.get_content_type() == "application/json" else {}
         self.requests.append((method, path, body))
@@ -98,7 +106,10 @@ class Reader:
         if path == "/folders/root/entries2":
             return 200, dict(entry_list=self.entries[1:])
         if path == "/documents/doc/file" and method == "GET":
-            return 200, PDF
+            if self.expire_download:
+                self.expire_download -= 1
+                return 401, b"expired session"
+            return 200, self.pdf
         if path in ("/documents2", "/folders2") and method == "POST":
             name = body.get("file_name", body.get("folder_name"))
             ident = str(len(self.entries))
@@ -153,6 +164,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Set-Cookie", "Credentials=test-cookie; Path=/; HttpOnly")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
+        if self.server.reader.truncate_download and self.path == "/documents/doc/file":
+            self.close_connection = True
+            data = data[:len(data) // 2]
         self.wfile.write(data)
 
     do_GET = do_POST = do_PUT = do_DELETE = handle_request

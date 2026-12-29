@@ -52,8 +52,21 @@ def check(f):
     run("download", DOC, local, code=1)
     assert local.read_bytes() == b"keep on failure"
     f.fail.clear()
+    f.truncate_download = True
+    run("download", DOC, local, code=1)
+    f.truncate_download = False
+    assert local.read_bytes() == b"keep on failure"
+    f.expire_download = 2
+    run("download", DOC, local, code=1)
+    assert local.read_bytes() == b"keep on failure" and f.expire_download == 0
+    assert not list(root.glob(".*.blood-tmp-*"))
+    f.expire_download = 1
     run("download", DOC, local)
     assert local.read_bytes() == PDF
+    assert local.stat().st_mode & 0o077 == 0
+    assert not list(root.glob(".*.blood-tmp-*"))
+    run("download", DOC, root)
+    assert (root / Path(DOC).name).read_bytes() == PDF
     run("upload", local, DOC)
     assert f.uploads["/documents/doc/file"] == PDF
     f.fail["/documents/doc/file"] = 401

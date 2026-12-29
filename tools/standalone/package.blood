@@ -1,0 +1,13 @@
+Package {
+    name: "native"
+    ffi: Ffi {
+        symbols: ["dp_*"]
+        common: Link { c_sources: ["support.c", "crypto.c"], libs: ["dptcurl", "dptssl", "dptcrypto"] }
+        macos: Link {
+            include_dirs: ["vendor"]
+            c_flags: ["-I/opt/homebrew/include"]
+            lib_dirs: ["vendor"]
+            frameworks: ["CoreFoundation", "SystemConfiguration"]
+        }
+    }
+}

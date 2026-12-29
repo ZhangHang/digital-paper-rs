@@ -1,11 +1,13 @@
 #include <arpa/inet.h>
 #include <curl/curl.h>
+#include <errno.h>
 #include <ifaddrs.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
-// curl owns the connection cache. The caller copies the response before the next request.
+// curl owns the connection cache. Only in-memory responses use the two buffers.
 typedef struct { unsigned char *data; size_t len, cap; } Buffer;
 typedef struct { CURL *easy; Buffer body, headers; } Client;
 
@@ -23,6 +25,19 @@ static size_t append(char *data, size_t size, size_t count, void *context) {
     }
     if (n) memcpy(buf->data + buf->len, data, n);
     buf->len += n;
+    return n;
+}
+
+// Blood owns the staging file. Borrow its descriptor only during curl_easy_perform.
+static size_t write_chunk(char *data, size_t size, size_t count, void *context) {
+    if (size && count > SIZE_MAX / size) return 0;
+    size_t n = size * count, pos = 0;
+    while (pos < n) {
+        ssize_t written = write(*(int *)context, data + pos, n - pos);
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) return 0;
+        pos += (size_t)written;
+    }
     return n;
 }
 
@@ -47,7 +62,7 @@ void dp_copy(const Client *c, unsigned char *body, size_t n, unsigned char *head
 #define SET(option, value) do { if ((err = curl_easy_setopt(easy, CURLOPT_##option, value))) goto done; } while (0)
 long dp_send(Client *c, const char *method, const char *url, const char *cookie,
              const unsigned char *body, size_t len, const char *filename, long timeout,
-             size_t *body_size, size_t *header_size) {
+             int output_fd, size_t *body_size, size_t *header_size) {
     CURL *easy = c->easy;
     curl_easy_reset(easy);
     c->body.len = c->headers.len = 0;
@@ -64,10 +79,15 @@ long dp_send(Client *c, const char *method, const char *url, const char *cookie,
     // Sony readers use self-signed certificates. Never follow redirects or use a proxy.
     SET(SSL_VERIFYPEER, 0L);
     SET(SSL_VERIFYHOST, 0L);
-    SET(WRITEFUNCTION, append);
-    SET(WRITEDATA, &c->body);
-    SET(HEADERFUNCTION, append);
-    SET(HEADERDATA, &c->headers);
+    if (output_fd >= 0) {
+        SET(WRITEFUNCTION, write_chunk);
+        SET(WRITEDATA, &output_fd);
+    } else {
+        SET(WRITEFUNCTION, append);
+        SET(WRITEDATA, &c->body);
+        SET(HEADERFUNCTION, append);
+        SET(HEADERDATA, &c->headers);
+    }
     SET(CUSTOMREQUEST, method);
     if (*cookie) SET(COOKIE, cookie);
     if (*filename) {
